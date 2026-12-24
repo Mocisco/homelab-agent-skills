@@ -17,6 +17,8 @@ Runs entirely in temporary directories; touches nothing outside them.
    (bash/sqlite3/tar/...) fail the run; nothing is skipped.
 3. Validator self-test: scripts/validate.py passes on this repo, and its
    secret patterns catch planted IP/email/token samples.
+4. Certificate example execution with a temporary self-signed certificate
+   and a simulated clock, without network access.
 """
 
 import importlib.util
@@ -24,6 +26,7 @@ import re
 import shutil
 import os
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -38,7 +41,7 @@ FAILURES = []
 # Missing dependencies are a hard failure, never a skip: a green run must
 # mean every test really executed.
 REQUIRED_COMMANDS = ("bash", "sqlite3", "tar", "gzip", "sed", "find",
-                     "date", "mktemp")
+                     "date", "mktemp", "openssl")
 
 
 def check_dependencies():
@@ -287,6 +290,64 @@ def test_bash_backup_example():
                   and (backup_dir / "notes.txt").exists())
 
 
+def test_cert_expiry_example():
+    text = (ROOT / "skills" / "cert-expiry-check" / "SKILL.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
+    script = next((block for block in blocks if "check_cert()" in block), None)
+    check("cert: check_cert found in SKILL.md", script is not None)
+    if script is None:
+        return
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cert = Path(tmp) / "leaf.pem"
+        subprocess.run([
+            "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-nodes", "-keyout", os.devnull, "-out", str(cert), "-days", "60",
+            "-subj", "/CN=Test Issuer", "-addext", "subjectAltName=DNS:app.example.com",
+        ], cwd=tmp, check=True, capture_output=True)
+        end = subprocess.check_output(
+            ["openssl", "x509", "-in", str(cert), "-noout", "-enddate"], text=True
+        ).strip()
+        expiry = ssl.cert_time_to_seconds(end.split("=", 1)[1])
+        # Only substitute the current time. GNU date still parses notAfter.
+        write_shim(Path(tmp), "date", f"""
+if [[ "$*" == "-u +%s" ]]; then
+  echo "$TEST_NOW"
+  exit 0
+fi
+exec "{shutil.which('date')}" "$@"
+""")
+
+        def run(seconds_left, host="app.example.com"):
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                       TEST_NOW=str(expiry - seconds_left))
+            return subprocess.run(
+                ["bash", "-c", script + '\ncheck_cert "$1" < leaf.pem', "bash", host],
+                cwd=tmp, env=env, capture_output=True, text=True,
+            )
+
+        day = 86400
+        for seconds, days, level in (
+            (-1, 0, "已过期"), (0, 0, "已过期"), (1, 0, "紧急"),
+            (day, 1, "紧急"), (day + 1, 1, "临期"), (7 * day, 7, "临期"),
+            (7 * day + 1, 7, "预警"), (30 * day, 30, "预警"),
+            (30 * day + 1, 30, "正常"),
+        ):
+            proc = run(seconds)
+            check(f"cert: {seconds}s left, {level}", proc.returncode == 0
+                  and f"{end} 剩余整天={days} 到期分级={level}" in proc.stdout
+                  and "Test Issuer" in proc.stdout and "does match" in proc.stdout,
+                  proc.stdout + proc.stderr)
+
+        proc = run(day, "other.example.com")
+        check("cert: hostname mismatch reported", "does NOT match" in proc.stdout
+              and "到期分级=紧急" in proc.stdout, proc.stdout + proc.stderr)
+        cert.write_text("invalid certificate", encoding="utf-8")
+        proc = run(day)
+        check("cert: invalid PEM fails without a rating",
+              proc.returncode != 0 and "到期分级" not in proc.stdout)
+
+
 def test_validator():
     proc = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "validate.py")],
@@ -317,6 +378,7 @@ def main():
         return 1
     test_backup_flow()
     test_bash_backup_example()
+    test_cert_expiry_example()
     test_validator()
     if FAILURES:
         print(f"\n{len(FAILURES)} test(s) failed: {', '.join(FAILURES)}")

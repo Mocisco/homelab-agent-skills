@@ -11,7 +11,7 @@ description: 自托管关键服务数据自动备份。当用户说"给密码库
 - 服务升级、迁移、换机器之前的保险备份
 - 定期检查已有备份是否真的能恢复
 
-## 安全红线
+## 安全要求
 
 - **备份文件包含全部敏感数据**（密码库备份 = 全部密码）。备份目录权限设 700，文件 600；不要把备份传到公开网盘、不要贴进聊天、不要提交到 Git。
 - 备份脚本里不要硬编码密码；需要凭据时用环境文件（权限 600）或密钥。
@@ -19,27 +19,12 @@ description: 自托管关键服务数据自动备份。当用户说"给密码库
 - **禁止直接打包正在写入的 SQLite 原文件**（含 `-wal`/`-shm` 伴随文件）：拷到一半的库可能损坏且不易察觉。必须先用 `.backup`/`VACUUM INTO` 生成一致性快照，只把快照打进归档。
 - 恢复操作是破坏性的：恢复前先把当前数据再备份一份，并得到用户确认。
 
-## 权限、适用系统、危险操作与审批
+## 权限、系统、风险与审批
 
-### 所需权限
-- 读服务数据目录与数据库文件的权限（常需 sudo 或服务所属用户）；写备份目录的权限。
-- 异地备份需目标存储的写入凭据，凭据放权限 600 的环境文件，不写进脚本和 Git。
-
-### 适用系统
-- Linux（Debian/Ubuntu 优先）+ bash + cron 或 systemd timer；SQLite 需 `sqlite3` 命令行工具。
-- 数据库为 PostgreSQL/MySQL 时把一致性快照换成 `pg_dump`/`mysqldump`，顺序原则不变。
-
-### 危险操作
-- 删除过期备份（不可逆，删错等于无备份）。
-- 恢复覆盖线上数据（破坏性，覆盖前必须再备份当前数据）。
-- 把备份传到第三方/公开位置（等于泄露全部数据）。
-- 直接打包正在写入的 SQLite 原文件（备份可能损坏且不易察觉）。
-
-### 审批步骤
-1. 首次建立备份、改保留策略、改备份目标：先说明备份范围、保留天数、存放位置，用户确认后实施。
-2. 例行自动备份按已批准的脚本运行；脚本逻辑变更要重新确认并手动试跑一轮。
-3. 删除旧备份只允许发生在新备份校验通过之后（见下文顺序），且只删超出保留期的文件。
-4. 恢复操作必须单独确认：说明将覆盖什么、当前数据已另行备份、预计停机时间。
+- **所需权限**：读服务数据目录与数据库文件（常需 sudo 或服务所属用户）；写备份目录。异地备份凭据放权限 600 的环境文件，不写进脚本和 Git。
+- **适用系统**：Linux（Debian/Ubuntu 优先）+ bash + cron 或 systemd timer；SQLite 需 `sqlite3`。PostgreSQL/MySQL 把快照换成 `pg_dump`/`mysqldump`，顺序原则不变。
+- **危险操作**：删除过期备份（不可逆）；恢复覆盖线上数据；把备份传到第三方/公开位置；直接打包正在写入的 SQLite 原文件。
+- **审批步骤**：① 首次建立备份、改保留策略或备份目标，先说明范围、保留天数、存放位置，用户确认后实施。② 例行备份按已批准脚本运行；脚本逻辑变更重新确认并手动试跑一轮。③ 删除旧备份只允许在新备份校验通过之后，且只删本技能管理、命名符合约定、超出已批准保留期的文件。④ 恢复单独确认：说明覆盖范围、当前数据已另行备份、预计停机时间。
 
 ## 先搞清备份什么
 
@@ -58,8 +43,6 @@ docker inspect -f '{{.Name}} {{range .Mounts}}{{.Source}} -> {{.Destination}} {{
 
 ## 备份脚本要点
 
-一个合格的自动备份脚本至少包含：
-
 顺序固定为四步，任何一步失败都停在原地、保留全部旧备份：
 
 1. **生成新备份**：SQLite 用 `.backup` 生成一致性快照；数据目录打包时排除 SQLite 原文件及 `-wal`/`-shm`，只归档快照与附件等静态文件。
@@ -70,8 +53,9 @@ docker inspect -f '{{.Name}} {{range .Mounts}}{{.Source}} -> {{.Destination}} {{
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
-BACKUP_DIR="$HOME/backups/<service>"
-DATA_DIR="/path/to/data"
+BACKUP_DIR="${BACKUP_DIR:-$HOME/backups/<service>}"
+DATA_DIR="${DATA_DIR:-/path/to/data}"
+RETENTION_DAYS="${RETENTION_DAYS:-7}"
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
 STAMP=$(date +%Y%m%d-%H%M%S)
 SNAP="$BACKUP_DIR/db-$STAMP.sqlite3"
@@ -84,21 +68,29 @@ tar -czf "$ARCHIVE" -C "$DATA_DIR" \
   --exclude='db.sqlite3' --exclude='db.sqlite3-wal' --exclude='db.sqlite3-shm' .
 chmod 600 "$SNAP" "$ARCHIVE"
 
-# 2) 完整性校验：任一失败都会因 set -e 退出，下面的清理不会执行，旧备份全部保留
-test -s "$SNAP" && test -s "$ARCHIVE"
+# 2) 完整性校验：每项单独判断。不要写成 test -s A && test -s B——
+#    && 左侧失败在 set -e 下不退出脚本，校验会被跳过。
+if [ ! -s "$SNAP" ]; then echo "snapshot empty: $SNAP" >&2; exit 1; fi
+if [ ! -s "$ARCHIVE" ]; then echo "archive empty: $ARCHIVE" >&2; exit 1; fi
 tar -tzf "$ARCHIVE" > /dev/null
-[ "$(sqlite3 "$SNAP" 'PRAGMA integrity_check;')" = "ok" ]
+if [ "$(sqlite3 "$SNAP" 'PRAGMA integrity_check;')" != "ok" ]; then
+  echo "integrity_check failed: $SNAP" >&2; exit 1
+fi
 
 # 3) 可恢复验证（抽查）：解到临时目录确认可读
 TMP=$(mktemp -d); tar -xzf "$ARCHIVE" -C "$TMP"; rm -rf "$TMP"
 
-# 4) 校验全部通过后，才清理过期旧备份（保留最近 7 天）
-find "$BACKUP_DIR" -type f -mtime +7 -delete
+# 4) 校验全部通过后，才清理过期旧备份。只删本技能管理、命名符合
+#    db-<时间戳>.sqlite3 / data-<时间戳>.tar.gz 约定且超出保留期的文件，
+#    不扫备份目录里的其他文件。
+find "$BACKUP_DIR" -maxdepth 1 -type f \
+  \( -name 'db-*.sqlite3' -o -name 'data-*.tar.gz' \) \
+  -mtime +"$RETENTION_DAYS" -delete
 ```
 
-- `set -euo pipefail`：任何一步失败立刻停，不要生成半截备份还报成功，更不要在失败时删旧备份
-- 文件名带时间戳，方便判断新鲜度
-- 用 cron 或 systemd timer 定时，选凌晨低峰；脚本失败要能被发现（写日志，或失败时发通知），静默失败的备份等于没备份
+- `set -euo pipefail`：任何一步失败立刻停，旧备份全部保留；失败时生成的新文件留在原地供排查，不要当作可用备份
+- 文件名带时间戳，方便判断新鲜度；清理只认上面的命名约定，改名或手工放进备份目录的文件不会被自动删除
+- 用 cron 或 systemd timer 定时，选凌晨低峰；脚本失败要能被发现（写日志，或失败时发通知）
 
 ## 保留策略
 
@@ -106,9 +98,9 @@ find "$BACKUP_DIR" -type f -mtime +7 -delete
 - 至少一份备份不在同一台机器上（另一台服务器、家里 NAS、加密后传对象存储）。同机备份防误删，不防整机丢失
 - 异地备份必须加密（age、gpg 或 restic/borg 这类自带加密的工具）
 
-## 恢复验证（最重要的一步）
+## 恢复验证
 
-没验证过恢复的备份不算备份。定期（至少每季度）做一次：
+定期（至少每季度）验证一次备份能恢复：
 
 1. 把最新备份解到临时目录，不动线上数据
 2. SQLite 跑 `PRAGMA integrity_check;`，确认返回 ok
@@ -124,4 +116,4 @@ find "$BACKUP_DIR" -type f -mtime +7 -delete
 - 备份脚本在跑但目标磁盘满了，每次都失败没人知道——巡检时要查最新备份的时间戳
 - 备份了数据没备份 compose 配置和 `.env`，恢复时不知道原来怎么部署的
 - 把备份放在容器数据卷里，删卷时一起没了
-- 保留策略写错把所有备份删光：`find -delete` 的路径和天数先 dry-run（去掉 `-delete` 看输出）再启用
+- 清理范围写错把备份删光：`find` 必须限定目录层级和本技能的命名约定，启用前先去掉 `-delete` 看候选清单

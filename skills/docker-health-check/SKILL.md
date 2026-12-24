@@ -11,30 +11,18 @@ description: 自托管 Docker 容器健康巡检。当用户说"检查一下容�
 - 服务器重启、升级、迁移之后的验收检查
 - 定时巡检，正常静默、异常才报告
 
-## 安全红线
+## 安全要求
 
 - 本技能是**只读检查**。发现异常先报告，不要擅自重启、重建或删除容器；用户确认后才动手。
 - 报告里不要贴容器环境变量（`docker inspect` 的 Env 里常有密码和令牌），只摘需要的字段。
 - 不要把容器日志整段转发给第三方；日志可能含账号、路径、请求参数。只摘错误行并脱敏。
 
-## 权限、适用系统、危险操作与审批
+## 权限、系统、风险与审批
 
-### 所需权限
-- 只读巡检：能运行 `docker ps/inspect/stats/logs` 的用户（docker 组或 sudo）。注意 docker 组等同 root 权限，只给可信账号。
-- 读宿主机指标：普通用户即可；`ss -tlnp` 看进程名需要 sudo，不看进程名可省。
-
-### 适用系统
-- Linux（Debian/Ubuntu 优先，其他发行版命令基本一致）+ Docker Engine 20+；compose 部署与裸 `docker run` 均适用。
-- macOS/Windows 的 Docker Desktop 容器层命令可用，宿主机指标命令不同，需另行适配。
-
-### 危险操作
-- 本技能本身无写操作。以下动作不属于巡检，发现问题后必须转入审批：重启/重建/删除容器、删镜像或卷、改 compose 配置、清空日志。
-- 输出 `docker inspect` 全量 JSON 可能泄露 Env 中的密码令牌，属于信息泄露风险，只摘字段。
-
-### 审批步骤
-1. 巡检可直接执行，异常先报告证据与建议动作。
-2. 任何修复动作（重启、重建、清理）先说明影响范围，等用户确认后才执行，或转交对应技能按其审批流程走。
-3. 修复后重新巡检验证，再报告结果。
+- **所需权限**：能运行 `docker ps/inspect/stats/logs` 的用户（docker 组或 sudo；docker 组等同 root，只给可信账号）。宿主机指标普通用户即可，`ss -tlnp` 看进程名需 sudo。
+- **适用系统**：Linux（Debian/Ubuntu 优先）+ Docker Engine 20+，compose 与裸 `docker run` 均适用。Docker Desktop 宿主机指标命令不同，需另行适配。
+- **危险操作**：本技能无写操作。重启/重建/删除容器、删镜像或卷、改 compose、清空日志都不属于巡检；输出 `docker inspect` 全量 JSON 可能泄露 Env 中的密码令牌，只摘字段。
+- **审批步骤**：① 巡检可直接执行，异常先报告证据与建议。② 任何修复先说明影响范围，用户确认后执行，或转交对应技能走其审批流程。③ 修复后重新巡检验证再报告。
 
 ## 操作步骤
 
@@ -52,7 +40,7 @@ docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
 - `Exited (...)`：已退出，看退出码和日志尾部
 - 没有 `(healthy)` 字样不代表异常，很多镜像没配 healthcheck，要结合日志和端口判断
 
-### 2. 重启次数（找慢性病）
+### 2. 重启次数
 
 ```bash
 docker inspect -f '{{.Name}} restarts={{.RestartCount}} started={{.State.StartedAt}}' $(docker ps -aq)
@@ -96,7 +84,7 @@ curl -sI --max-time 5 http://127.0.0.1:<端口>/ | head -5
 |---|---|
 | Up + healthy + 日志无新错误 | 正常 |
 | Up 但 unhealthy | 应用层故障，查日志和 healthcheck 命令本身 |
-| RestartCount 在涨 | 慢性崩溃，查 OOM（`dmesg \| grep -i oom`）和配置 |
+| RestartCount 在涨 | 反复崩溃，查 OOM（`dmesg \| grep -i oom`）和配置 |
 | Exited 非 0 退出码 | 崩溃，看日志尾部 |
 | Exited 0 且是一次性任务容器 | 正常结束，不用报异常 |
 

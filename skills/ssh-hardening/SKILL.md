@@ -11,36 +11,21 @@ description: 自托管服务器 SSH 安全加固。当用户说"SSH 被爆破""�
 - 日志里大量登录失败、被扫端口爆破
 - 密码登录还开着，想切到纯密钥
 
-## 安全红线（防锁死高于一切）
+## 安全要求
 
 - **顺序不能错**：先确认密钥登录能用 → 再关密码登录 → 最后验证。反过来做会把自己锁在门外，只能走服务商控制台救援。
-- 改配置前备份：`sudo cp /etc/ssh/sshd_config /etc/ssh/sshd_config.bak-$(date +%Y%m%d)`
-- 改完先 `sudo sshd -t` 测语法，通过了再 reload；reload 后**不要关当前会话**，另开一个新终端验证能登录，确认无误才退出旧会话。
+- 改前确认救援入口可用：服务商控制台/VNC/带外访问能打开并能登录（实际打开确认，不要只确认账号存在）。没有可用救援入口时不要关密码登录。
+- 改配置前备份**本次实际修改的全部文件**，包括 `sshd_config.d/` 下要改的文件（见审批步骤）；只备份主文件、回滚时漏掉覆盖文件，等于没回滚。
+- 改完先 `sudo sshd -t` 测语法，通过了再 reload；reload 后**不要关当前会话**，另开独立新连接验证（禁用连接复用，见验证清单），确认无误才退出旧会话。
 - 云厂商镜像常有覆盖配置（如 `/etc/ssh/sshd_config.d/` 下的 cloud-init 文件），主配置改了却被覆盖文件顶掉——改完必须用 `sudo sshd -T | grep -E 'passwordauthentication|permitrootlogin'` 看最终生效值，不要只看自己改的文件。
 - 不要把私钥贴进聊天或提交到 Git；公钥可以公开。
 
-## 权限、适用系统、危险操作与审批
+## 权限、系统、风险与审批
 
-### 所需权限
-- 服务器 sudo/root（改 sshd 配置、读认证日志、reload 服务）。
-- 客户端能生成密钥并保留一个已登录会话；最好另有服务商控制台/VNC 等带外救援通道。
-
-### 适用系统
-- Linux（Debian/Ubuntu 优先，服务名 ssh；RHEL 系为 sshd）+ OpenSSH 8+。
-- 云厂商镜像注意 `sshd_config.d/` 覆盖文件与 cloud-init 注入项。
-
-### 危险操作
-- 关闭密码/键盘交互登录：密钥没配好会把自己锁在门外。
-- 改 `PermitRootLogin`、监听端口、防火墙放行范围：都可能切断管理通道。
-- 删除或覆盖 `authorized_keys`、改家目录/.ssh 权限：可能使现有密钥失效。
-- restart 而非 reload sshd：可能中断现有会话。
-
-### 审批步骤（独立审批关卡，不可跳步）
-1. 改前计划确认：向用户报告现状证据、拟改的每一项、预计影响、回滚方法，用户明确同意后才改。
-2. 改前备份配置文件（带日期后缀），并记录备份路径。
-3. 保留当前已登录会话不退出；所有验证在新开的会话里做。
-4. 改后验证全部通过（见第三步验证清单）才报告完成；任一验证失败立即按回滚步骤恢复备份并 reload，再报告。
-5. 关闭旧会话、删除备份等收尾动作在验证通过后进行。
+- **所需权限**：服务器 sudo/root（改 sshd 配置、读认证日志、reload 服务）；客户端能生成密钥并保留一个已登录会话；服务商控制台/VNC 等带外救援通道。
+- **适用系统**：Linux（Debian/Ubuntu 优先，服务名 ssh；RHEL 系为 sshd）+ OpenSSH 8+。云厂商镜像注意 `sshd_config.d/` 覆盖文件与 cloud-init 注入项。
+- **危险操作**：关闭密码/键盘交互登录（密钥没配好会锁死）；改 `PermitRootLogin`、监听端口、防火墙放行范围；删除或覆盖 `authorized_keys`、改家目录/.ssh 权限；restart 而非 reload sshd。
+- **审批步骤**（独立关卡，不可跳步）：① 改前计划确认：报告现状证据、拟改的每一项及涉及的全部配置文件、预计影响、回滚方法，用户明确同意后才改。② 确认救援入口实际可用。③ 备份全部拟改文件并记录路径。④ 保留当前已登录会话；验证只在独立新连接里做。⑤ 验证全部通过才报告完成；任一失败立即回滚并 reload，再报告。⑥ 关闭旧会话、删除备份等收尾在验证通过后进行。
 
 ## 第一步：检查现状
 
@@ -103,19 +88,30 @@ sudo sshd -T | grep -E 'passwordauthentication|kbdinteractiveauthentication|perm
 sudo sshd -T -C user=<用户>,host=<服务器>,addr=<来源IP> | grep -E 'passwordauthentication|kbdinteractiveauthentication'
 ```
 
-验证清单（全部在**新开的会话**里做，旧会话保留到验证通过）：
+验证清单（全部用**独立新连接**做，旧会话保留到验证通过）。注意：如果客户端配了连接复用（ControlMaster），新开的终端可能复用旧连接，测到的不是新认证。验证命令统一加 `-o ControlMaster=no -o ControlPath=none` 禁用复用：
 
 1. 生效值：`passwordauthentication no` 且 `kbdinteractiveauthentication no`，带 `-C` 条件查询结果一致（Match 块没开后门）
-2. 新会话密钥登录成功
-3. 新会话密码方式被拒：`ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no <用户>@<服务器>`
-4. 新会话键盘交互方式被拒：`ssh -o PreferredAuthentications=keyboard-interactive -o PubkeyAuthentication=no <用户>@<服务器>`
+2. 新连接密钥登录成功，且确实走的密钥认证：`ssh -v -o ControlMaster=no -o ControlPath=none -o PreferredAuthentications=publickey -o PasswordAuthentication=no <用户>@<服务器> true`，verbose 输出应出现 `Authentication succeeded (publickey)`；只看到登录成功不够，可能是复用旧连接或走了其他认证方式
+3. 新连接密码方式被拒：`ssh -o ControlMaster=no -o ControlPath=none -o PreferredAuthentications=password -o PubkeyAuthentication=no <用户>@<服务器>`
+4. 新连接键盘交互方式被拒：`ssh -o ControlMaster=no -o ControlPath=none -o PreferredAuthentications=keyboard-interactive -o PubkeyAuthentication=no <用户>@<服务器>`
 
-四项全过才算完成。任一失败走回滚：恢复备份文件 → `sudo sshd -t` → reload → 用旧会话确认恢复，再报告用户排查，不要在半改状态下退出。
+四项全过才算完成。任一失败走回滚：恢复全部备份文件 → `sudo sshd -t` → reload → 用旧会话确认恢复，再报告用户排查，不要在半改状态下退出。
 
-回滚步骤（改前就要准备好并告知用户）：
+备份与回滚（改前准备好并告知用户）。备份覆盖本次实际修改的全部文件，例如同时改主配置和一个覆盖文件时：
 
 ```bash
-sudo cp /etc/ssh/sshd_config.bak-<日期> /etc/ssh/sshd_config
+STAMP=$(date +%Y%m%d-%H%M%S)
+sudo cp -a /etc/ssh/sshd_config /etc/ssh/sshd_config.bak-$STAMP
+sudo cp -a /etc/ssh/sshd_config.d/<覆盖文件>.conf /etc/ssh/sshd_config.d/<覆盖文件>.conf.bak-$STAMP
+# 记录每个备份文件的完整路径；新建的覆盖文件没有原文件，回滚时删除它
+# 备份名不要以 .conf 结尾，否则会被 sshd_config.d/*.conf 的 Include 误加载
+```
+
+回滚时逐个恢复上面记录的全部文件（新建的删除），再测试并 reload：
+
+```bash
+sudo cp -a /etc/ssh/sshd_config.bak-<时间戳> /etc/ssh/sshd_config
+sudo cp -a /etc/ssh/sshd_config.d/<覆盖文件>.conf.bak-<时间戳> /etc/ssh/sshd_config.d/<覆盖文件>.conf
 sudo sshd -t && sudo systemctl reload ssh
 ```
 
@@ -129,11 +125,11 @@ sudo sshd -t && sudo systemctl reload ssh
 ## 报告格式
 
 加固前：现状（密码登录开/关、24 小时失败次数、有无陌生成功登录）。
-加固后：生效配置的实测输出、密钥登录验证结果、密码登录被拒验证结果、备份文件位置。
+加固后：生效配置的实测输出、新连接密钥认证的 verbose 证据、密码与键盘交互被拒的验证结果、全部备份文件位置。
 
 ## 常见坑
 
-- 关了密码登录才发现密钥没配好——顺序问题，见安全红线
+- 关了密码登录才发现密钥没配好——顺序问题，见安全要求
 - 改了主配置没生效：被 `sshd_config.d/` 的覆盖文件顶掉，或改完没 reload
 - `systemctl restart ssh` 和 reload 的区别：reload 不断现有连接，优先 reload
 - 密钥文件权限太宽（644 的私钥、777 的 .ssh 目录）会被 SSH 直接拒绝

@@ -3,15 +3,23 @@
 
 Runs entirely in temporary directories; touches nothing outside them.
 
-1. Backup flow simulation (service-backup ordering):
+1. Backup flow simulation (Python mirror of the service-backup ordering):
    snapshot -> archive (excluding live SQLite files) -> integrity check ->
    only then delete expired backups. Asserts that when verification fails,
-   old backups are NOT deleted.
-2. Validator self-test: scripts/validate.py passes on this repo, and its
+   old backups are NOT deleted. This is a simulation, not the skill's Bash.
+2. Bash example execution: extracts the backup script from
+   skills/service-backup/SKILL.md and actually runs it in a temporary
+   directory (success, corrupt snapshot, empty snapshot, archive failure).
+   Asserts old managed backups survive every failure, cleanup only removes
+   expired files matching the skill's naming convention, and unrelated
+   files in the backup directory are never deleted.
+3. Validator self-test: scripts/validate.py passes on this repo, and its
    secret patterns catch planted IP/email/token samples.
 """
 
 import importlib.util
+import re
+import shutil
 import os
 import sqlite3
 import subprocess
@@ -122,6 +130,124 @@ def test_backup_flow():
         conn.close()
 
 
+def extract_backup_script():
+    """Pull the runnable backup script out of the skill, so the test
+    executes exactly what the skill tells an agent to run."""
+    text = (ROOT / "skills" / "service-backup" / "SKILL.md").read_text(encoding="utf-8")
+    for block in re.findall(r"```bash\n(.*?)```", text, re.S):
+        if "BACKUP_DIR=" in block and ".backup" in block:
+            return block
+    return None
+
+
+def write_shim(bin_dir, name, body):
+    path = bin_dir / name
+    path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def run_bash_backup(tmp, shim=None):
+    """Run the skill's Bash example once in tmp. shim: None|'corrupt'|'empty'|'tar-fail'."""
+    data_dir, backup_dir = tmp / "data", tmp / "backups"
+    data_dir.mkdir(parents=True)
+    backup_dir.mkdir(parents=True)
+    conn, _ = make_live_db(data_dir)
+    conn.close()
+    (data_dir / "attachment.txt").write_text("hello", encoding="utf-8")
+
+    old_time = time.time() - 30 * 86400
+    recent_time = time.time() - 86400
+    fixtures = {
+        "db-20000101-000000.sqlite3": old_time,      # expired, managed
+        "data-20000101-000000.tar.gz": old_time,     # expired, managed
+        "notes.txt": old_time,                       # expired, NOT managed
+        "db-20990101-000000.sqlite3": recent_time,   # managed, within retention
+    }
+    for name, mtime in fixtures.items():
+        f = backup_dir / name
+        f.write_bytes(b"old")
+        os.utime(f, (mtime, mtime))
+
+    env = dict(os.environ)
+    env.update({"BACKUP_DIR": str(backup_dir), "DATA_DIR": str(data_dir),
+                "RETENTION_DAYS": "7"})
+    if shim:
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        real_sqlite3 = shutil.which("sqlite3")
+        real_tar = shutil.which("tar")
+        if shim in ("corrupt", "empty"):
+            payload = "printf 'not a database%.0s' {1..64}" if shim == "corrupt" else ":"
+            write_shim(bin_dir, "sqlite3", f"""
+for arg in "$@"; do
+  case "$arg" in
+    .backup*)
+      target=$(printf '%s' "$arg" | sed "s/^\\.backup '//; s/'$//")
+      {payload} > "$target"
+      exit 0 ;;
+  esac
+done
+exec "{real_sqlite3}" "$@"
+""")
+        elif shim == "tar-fail":
+            write_shim(bin_dir, "tar", f"""
+case " $* " in
+  *" -czf "*) echo "simulated archive failure" >&2; exit 1 ;;
+esac
+exec "{real_tar}" "$@"
+""")
+        env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
+
+    script = tmp / "backup.sh"
+    script.write_text(extract_backup_script(), encoding="utf-8")
+    proc = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env)
+    return proc, backup_dir
+
+
+def test_bash_backup_example():
+    if not all(shutil.which(cmd) for cmd in ("bash", "sqlite3", "tar")):
+        print("[SKIP] bash backup example: bash/sqlite3/tar not available")
+        return
+    check("bash example: script found in SKILL.md", extract_backup_script() is not None)
+
+    # success path
+    with tempfile.TemporaryDirectory() as tmp:
+        proc, backup_dir = run_bash_backup(Path(tmp))
+        check("bash example: healthy run exits 0", proc.returncode == 0,
+              proc.stdout + proc.stderr)
+        new_snaps = [f for f in backup_dir.glob("db-*.sqlite3")
+                     if f.name != "db-20990101-000000.sqlite3"]
+        new_archives = list(backup_dir.glob("data-*.tar.gz"))
+        check("bash example: new snapshot and archive created",
+              len(new_snaps) == 1 and len(new_archives) == 1,
+              str(sorted(f.name for f in backup_dir.iterdir())))
+        check("bash example: expired managed backups cleaned",
+              not (backup_dir / "db-20000101-000000.sqlite3").exists()
+              and not (backup_dir / "data-20000101-000000.tar.gz").exists())
+        check("bash example: unrelated old file not deleted",
+              (backup_dir / "notes.txt").exists())
+        check("bash example: recent managed backup kept",
+              (backup_dir / "db-20990101-000000.sqlite3").exists())
+        if new_archives:
+            with tarfile.open(new_archives[0], "r:gz") as tar:
+                names = tar.getnames()
+            check("bash example: archive excludes live sqlite files",
+                  not any("db.sqlite3" in n for n in names), str(names))
+
+    # failure paths: old managed backups must survive
+    for shim, label in (("corrupt", "corrupt snapshot"),
+                        ("empty", "empty snapshot"),
+                        ("tar-fail", "archive failure")):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, backup_dir = run_bash_backup(Path(tmp), shim=shim)
+            check(f"bash example: {label} exits nonzero", proc.returncode != 0,
+                  proc.stdout + proc.stderr)
+            check(f"bash example: old backups retained on {label}",
+                  (backup_dir / "db-20000101-000000.sqlite3").exists()
+                  and (backup_dir / "data-20000101-000000.tar.gz").exists()
+                  and (backup_dir / "notes.txt").exists())
+
+
 def test_validator():
     proc = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "validate.py")],
@@ -149,6 +275,7 @@ def test_validator():
 
 def main():
     test_backup_flow()
+    test_bash_backup_example()
     test_validator()
     if FAILURES:
         print(f"\n{len(FAILURES)} test(s) failed: {', '.join(FAILURES)}")

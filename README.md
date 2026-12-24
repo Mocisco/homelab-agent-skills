@@ -32,7 +32,7 @@ git clone https://github.com/Mocisco/homelab-agent-skills.git
 cp -r homelab-agent-skills/skills/* <你的智能体技能目录>/
 ```
 
-不同智能体的技能目录位置不同，请查各自文档。只装你需要的技能也可以，每个技能独立、自包含。
+不同智能体的技能目录位置不同，请查各自文档。只装你需要的技能也可以，每个技能独立、自包含：每个 SKILL.md 都写明了所需权限、适用系统、危险操作和审批步骤，不依赖本 README 的约定。
 
 ## 安全原则
 
@@ -44,6 +44,21 @@ cp -r homelab-agent-skills/skills/* <你的智能体技能目录>/
 4. **验证后再报告**：不看"我改了"看"生效值"；备份要验证能恢复，登录方式要实测
 5. **不泄露敏感信息**：日志、环境变量、备份文件不外传、不进 Git、不贴聊天
 6. **正常静默**：定时巡检没异常就不打扰
+
+## 校验、测试与示例
+
+仓库自带自动校验和隔离测试（仅 Python 标准库）：
+
+```bash
+python3 scripts/validate.py   # 查 frontmatter、四节齐全、无真实 IP/邮箱/令牌
+python3 tests/run_tests.py    # 临时目录模拟备份-校验-清理顺序 + 校验脚本自测
+```
+
+push/PR 时 GitHub Actions 会自动运行这两项。组合巡检的输出长什么样，见脱敏示例 [examples/inspection-report.example.md](examples/inspection-report.example.md)（虚构数据）。
+
+## v0.2 变更摘要
+
+不堆技能数，修真实问题：备份先校验后清理旧备份、禁止打包正在写入的 SQLite 原文件；Docker 交互式 prune 不是 dry-run，给出只读预检；日志轮转需重建容器才生效；SSH 纯密钥需同时关键盘交互认证并查 Match 块、新会话实测；每个技能独立写明权限/适用系统/危险操作/审批。详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 贡献
 
@@ -78,6 +93,15 @@ Skills are plain Markdown and agent-agnostic. Copy the skill folders you want in
 git clone https://github.com/Mocisco/homelab-agent-skills.git
 cp -r homelab-agent-skills/skills/* <your-agent-skills-dir>/
 ```
+
+### Validation, tests, example
+
+```bash
+python3 scripts/validate.py   # frontmatter, required sections, no real IP/email/token
+python3 tests/run_tests.py    # isolated backup-ordering simulation + validator self-test
+```
+
+Both run in GitHub Actions on push/PR. See [examples/inspection-report.example.md](examples/inspection-report.example.md) for a sanitized sample report, and [CHANGELOG.md](CHANGELOG.md) for the v0.2 fixes (verify-then-clean backups, prune is not a dry-run, SSH keyboard-interactive/Match checks, per-skill permissions and approval steps).
 
 ### Safety principles
 

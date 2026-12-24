@@ -19,11 +19,36 @@ description: 自托管服务器 SSH 安全加固。当用户说"SSH 被爆破""�
 - 云厂商镜像常有覆盖配置（如 `/etc/ssh/sshd_config.d/` 下的 cloud-init 文件），主配置改了却被覆盖文件顶掉——改完必须用 `sudo sshd -T | grep -E 'passwordauthentication|permitrootlogin'` 看最终生效值，不要只看自己改的文件。
 - 不要把私钥贴进聊天或提交到 Git；公钥可以公开。
 
+## 权限、适用系统、危险操作与审批
+
+### 所需权限
+- 服务器 sudo/root（改 sshd 配置、读认证日志、reload 服务）。
+- 客户端能生成密钥并保留一个已登录会话；最好另有服务商控制台/VNC 等带外救援通道。
+
+### 适用系统
+- Linux（Debian/Ubuntu 优先，服务名 ssh；RHEL 系为 sshd）+ OpenSSH 8+。
+- 云厂商镜像注意 `sshd_config.d/` 覆盖文件与 cloud-init 注入项。
+
+### 危险操作
+- 关闭密码/键盘交互登录：密钥没配好会把自己锁在门外。
+- 改 `PermitRootLogin`、监听端口、防火墙放行范围：都可能切断管理通道。
+- 删除或覆盖 `authorized_keys`、改家目录/.ssh 权限：可能使现有密钥失效。
+- restart 而非 reload sshd：可能中断现有会话。
+
+### 审批步骤（独立审批关卡，不可跳步）
+1. 改前计划确认：向用户报告现状证据、拟改的每一项、预计影响、回滚方法，用户明确同意后才改。
+2. 改前备份配置文件（带日期后缀），并记录备份路径。
+3. 保留当前已登录会话不退出；所有验证在新开的会话里做。
+4. 改后验证全部通过（见第三步验证清单）才报告完成；任一验证失败立即按回滚步骤恢复备份并 reload，再报告。
+5. 关闭旧会话、删除备份等收尾动作在验证通过后进行。
+
 ## 第一步：检查现状
 
 ```bash
 # 最终生效的配置
-sudo sshd -T | grep -E '^(port|passwordauthentication|permitrootlogin|pubkeyauthentication)'
+sudo sshd -T | grep -E '^(port|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|permitrootlogin|pubkeyauthentication|authenticationmethods)'
+# 检查 Match 块：条件块可能对特定用户/IP 覆盖全局设置
+sudo grep -rn -A3 '^Match' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null
 
 # 最近登录失败次数（爆破程度）
 sudo journalctl -u ssh --since "24 hours ago" | grep -c "Failed password"
@@ -57,9 +82,13 @@ chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys
 
 ```
 PasswordAuthentication no
+KbdInteractiveAuthentication no
+ChallengeResponseAuthentication no
 PermitRootLogin prohibit-password
 PubkeyAuthentication yes
 ```
+
+**只关 `PasswordAuthentication` 不等于纯密钥登录**：键盘交互认证（`KbdInteractiveAuthentication`，旧名 `ChallengeResponseAuthentication`）走 PAM，同样能用密码登录，必须一并关闭。还要检查配置文件末尾的 `Match` 块——它可以对特定用户、组或来源 IP 覆盖全局设置，全局关了、Match 里开着，等于没关。
 
 - `prohibit-password` 表示 root 只能用密钥、不能用密码；完全不用 root 登录的话设 `no`，日常用普通用户 + sudo
 - 检查 `sshd_config.d/` 里有没有冲突项（如 cloud-init 的 `PasswordAuthentication yes`），有就改掉或删除
@@ -69,10 +98,26 @@ PubkeyAuthentication yes
 
 ```bash
 sudo sshd -t && sudo systemctl reload ssh   # 部分发行版服务名是 sshd
-sudo sshd -T | grep -E 'passwordauthentication|permitrootlogin'
+sudo sshd -T | grep -E 'passwordauthentication|kbdinteractiveauthentication|permitrootlogin|pubkeyauthentication'
+# 带用户/来源条件查生效值（Match 块只在匹配时才体现）
+sudo sshd -T -C user=<用户>,host=<服务器>,addr=<来源IP> | grep -E 'passwordauthentication|kbdinteractiveauthentication'
 ```
 
-然后另开终端：密钥登录应成功；故意用密码方式试（`ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no <用户>@<服务器>`）应被拒绝。两项都符合才算完成。
+验证清单（全部在**新开的会话**里做，旧会话保留到验证通过）：
+
+1. 生效值：`passwordauthentication no` 且 `kbdinteractiveauthentication no`，带 `-C` 条件查询结果一致（Match 块没开后门）
+2. 新会话密钥登录成功
+3. 新会话密码方式被拒：`ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no <用户>@<服务器>`
+4. 新会话键盘交互方式被拒：`ssh -o PreferredAuthentications=keyboard-interactive -o PubkeyAuthentication=no <用户>@<服务器>`
+
+四项全过才算完成。任一失败走回滚：恢复备份文件 → `sudo sshd -t` → reload → 用旧会话确认恢复，再报告用户排查，不要在半改状态下退出。
+
+回滚步骤（改前就要准备好并告知用户）：
+
+```bash
+sudo cp /etc/ssh/sshd_config.bak-<日期> /etc/ssh/sshd_config
+sudo sshd -t && sudo systemctl reload ssh
+```
 
 ## 第四步：可选加强
 

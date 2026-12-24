@@ -15,8 +15,31 @@ description: 自托管关键服务数据自动备份。当用户说"给密码库
 
 - **备份文件包含全部敏感数据**（密码库备份 = 全部密码）。备份目录权限设 700，文件 600；不要把备份传到公开网盘、不要贴进聊天、不要提交到 Git。
 - 备份脚本里不要硬编码密码；需要凭据时用环境文件（权限 600）或密钥。
-- 删除旧备份前确认新备份已成功生成且大小正常；保留策略自动删的也要先验证过一轮。
+- **顺序不可颠倒**：先完成新备份 → 做完整性校验/可恢复验证 → 验证通过后才清理过期旧备份。校验失败时保留全部旧备份并报错，绝不先删旧的再发现新的坏了。
+- **禁止直接打包正在写入的 SQLite 原文件**（含 `-wal`/`-shm` 伴随文件）：拷到一半的库可能损坏且不易察觉。必须先用 `.backup`/`VACUUM INTO` 生成一致性快照，只把快照打进归档。
 - 恢复操作是破坏性的：恢复前先把当前数据再备份一份，并得到用户确认。
+
+## 权限、适用系统、危险操作与审批
+
+### 所需权限
+- 读服务数据目录与数据库文件的权限（常需 sudo 或服务所属用户）；写备份目录的权限。
+- 异地备份需目标存储的写入凭据，凭据放权限 600 的环境文件，不写进脚本和 Git。
+
+### 适用系统
+- Linux（Debian/Ubuntu 优先）+ bash + cron 或 systemd timer；SQLite 需 `sqlite3` 命令行工具。
+- 数据库为 PostgreSQL/MySQL 时把一致性快照换成 `pg_dump`/`mysqldump`，顺序原则不变。
+
+### 危险操作
+- 删除过期备份（不可逆，删错等于无备份）。
+- 恢复覆盖线上数据（破坏性，覆盖前必须再备份当前数据）。
+- 把备份传到第三方/公开位置（等于泄露全部数据）。
+- 直接打包正在写入的 SQLite 原文件（备份可能损坏且不易察觉）。
+
+### 审批步骤
+1. 首次建立备份、改保留策略、改备份目标：先说明备份范围、保留天数、存放位置，用户确认后实施。
+2. 例行自动备份按已批准的脚本运行；脚本逻辑变更要重新确认并手动试跑一轮。
+3. 删除旧备份只允许发生在新备份校验通过之后（见下文顺序），且只删超出保留期的文件。
+4. 恢复操作必须单独确认：说明将覆盖什么、当前数据已另行备份、预计停机时间。
 
 ## 先搞清备份什么
 
@@ -37,26 +60,44 @@ docker inspect -f '{{.Name}} {{range .Mounts}}{{.Source}} -> {{.Destination}} {{
 
 一个合格的自动备份脚本至少包含：
 
+顺序固定为四步，任何一步失败都停在原地、保留全部旧备份：
+
+1. **生成新备份**：SQLite 用 `.backup` 生成一致性快照；数据目录打包时排除 SQLite 原文件及 `-wal`/`-shm`，只归档快照与附件等静态文件。
+2. **完整性校验**：文件大小不为 0；压缩包能列出内容（`tar -tzf`）；SQLite 快照 `PRAGMA integrity_check;` 返回 `ok`，关键表行数与线上大致一致。
+3. **可恢复验证**（至少抽查）：把新备份解到临时目录确认能打开，条件允许时起临时容器验证能登录、数据在。
+4. **清理过期旧备份**：只有第 2 步（及当次要求的第 3 步）全部通过后，才按保留策略删除过期文件。
+
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
 BACKUP_DIR="$HOME/backups/<service>"
+DATA_DIR="/path/to/data"
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
 STAMP=$(date +%Y%m%d-%H%M%S)
+SNAP="$BACKUP_DIR/db-$STAMP.sqlite3"
+ARCHIVE="$BACKUP_DIR/data-$STAMP.tar.gz"
 
-# 例：SQLite 一致性备份（vaultwarden 类）
-sqlite3 /path/to/db.sqlite3 ".backup '$BACKUP_DIR/db-$STAMP.sqlite3'"
-# 连同附件/图标等数据目录一起打包
-tar -czf "$BACKUP_DIR/data-$STAMP.tar.gz" -C /path/to/data .
+# 1) 生成新备份：SQLite 一致性快照（禁止 cp/打包正在写入的原文件及 -wal/-shm）
+sqlite3 "$DATA_DIR/db.sqlite3" ".backup '$SNAP'"
+# 打包附件等静态文件，排除 SQLite 原文件与伴随文件，快照单独保留
+tar -czf "$ARCHIVE" -C "$DATA_DIR" \
+  --exclude='db.sqlite3' --exclude='db.sqlite3-wal' --exclude='db.sqlite3-shm' .
+chmod 600 "$SNAP" "$ARCHIVE"
 
-chmod 600 "$BACKUP_DIR"/*-"$STAMP".*
-# 保留最近 7 天，更早的删除
+# 2) 完整性校验：任一失败都会因 set -e 退出，下面的清理不会执行，旧备份全部保留
+test -s "$SNAP" && test -s "$ARCHIVE"
+tar -tzf "$ARCHIVE" > /dev/null
+[ "$(sqlite3 "$SNAP" 'PRAGMA integrity_check;')" = "ok" ]
+
+# 3) 可恢复验证（抽查）：解到临时目录确认可读
+TMP=$(mktemp -d); tar -xzf "$ARCHIVE" -C "$TMP"; rm -rf "$TMP"
+
+# 4) 校验全部通过后，才清理过期旧备份（保留最近 7 天）
 find "$BACKUP_DIR" -type f -mtime +7 -delete
 ```
 
-- `set -euo pipefail`：任何一步失败立刻停，不要生成半截备份还报成功
+- `set -euo pipefail`：任何一步失败立刻停，不要生成半截备份还报成功，更不要在失败时删旧备份
 - 文件名带时间戳，方便判断新鲜度
-- 备份后校验：文件大小不为 0、压缩包能列出内容（`tar -tzf`）、SQLite 能打开（`sqlite3 <文件> 'PRAGMA integrity_check;'`）
 - 用 cron 或 systemd timer 定时，选凌晨低峰；脚本失败要能被发现（写日志，或失败时发通知），静默失败的备份等于没备份
 
 ## 保留策略

@@ -15,8 +15,31 @@ description: 自托管服务器磁盘空间治理。当用户说"磁盘满了""�
 
 - **先分析、后清理**：先报告空间被什么占了、计划删什么、预计回收多少，用户确认后再删。不要一上来就 prune。
 - 绝不删除：正在运行容器的数据卷、数据库文件、备份文件、用户数据目录。`docker volume prune` 默认不碰在用卷，但"没在用"不等于"没用"——停掉的服务的数据卷可能还要恢复，删卷必须逐个点名确认。
-- 清理命令先 dry-run 看清单（如 `docker image prune` 先不加 `-f` 看提示，或 `journalctl --disk-usage` 先看量）。
+- **Docker 的交互式 prune 不是 dry-run**：不加 `-f` 只是多一步确认提示，你一旦确认它就真的删，且提示里不列完整清单。真正的预检是先只读列出候选清单（见第二步），确认后再执行 prune。
 - 清理前后都记录 `df -h`，报告实际回收量，不估算。
+
+## 权限、适用系统、危险操作与审批
+
+### 所需权限
+- 分析阶段：普通用户 + `docker` 只读命令；`du` 看系统目录、读容器日志目录需要 sudo。
+- 清理阶段：sudo（journal、apt、日志文件）与 docker 管理权限（docker 组等同 root）。
+
+### 适用系统
+- Linux（Debian/Ubuntu 优先；apt 相关命令仅 Debian 系）+ Docker Engine 20+ + systemd journal。
+- 其他发行版把 apt 换成对应包管理器，Docker 部分通用。
+
+### 危险操作
+- `docker image prune -a` / `docker system prune`：删除未被容器引用的镜像与缓存，不可逆，镜像可能已下架无法重拉。
+- `docker volume prune`：可能删掉停机服务的唯一数据，必须逐卷点名。
+- truncate 活跃容器日志：丢失排障证据，且应用若按偏移量写日志可能产生空洞或异常。
+- `apt-get autoremove`：可能移除仍需要的内核/依赖。
+- 删除备份文件、数据库文件、用户数据目录：一律不在清理范围。
+
+### 审批步骤
+1. 先只读分析，报告占用构成、拟删清单、预计回收量。
+2. 用户逐项确认后才执行删除；卷删除必须逐个点名确认，不接受打包确认。
+3. 改日志轮转配置、重启 Docker 等影响全部容器的动作，单独说明中断时间并确认执行窗口。
+4. 清理后用 `df -h` 实测回收量并报告，不用估算值。
 
 ## 第一步：定位大户
 
@@ -33,12 +56,24 @@ journalctl --disk-usage
 
 ### Docker 镜像与构建缓存
 
+先预检（只读，不删任何东西），把候选清单给用户确认：
+
 ```bash
-docker image prune -a        # 删所有没被容器引用的镜像（会提示确认）
+docker system df -v                       # 镜像/容器/卷/缓存各自占多少、哪些可回收
+docker images -f dangling=true            # 悬空镜像候选
+docker images --format '{{.Repository}}:{{.Tag}} {{.Size}} {{.CreatedSince}}'  # 全部镜像，人工核对哪些没容器在用
+docker ps -a --format '{{.Names}} {{.Image}}'   # 哪些镜像正被容器（包括已停止的）引用
+docker volume ls -f dangling=true         # 未被引用的卷候选（删卷逐个点名确认）
+```
+
+确认后再执行（注意：交互式确认不是 dry-run，确认即真删）：
+
+```bash
+docker image prune -a        # 删所有没被容器引用的镜像
 docker builder prune         # 构建缓存
 ```
 
-注意：`prune -a` 会删掉"暂时没在跑但以后要跑"的服务镜像，重新拉取要时间、有些镜像还可能下架。删之前把将被删的镜像列表给用户看。
+注意：`prune -a` 会删掉"暂时没在跑但以后要跑"的服务镜像，重新拉取要时间、有些镜像还可能下架。
 
 ### 容器日志
 
@@ -54,7 +89,9 @@ sudo du -sh /var/lib/docker/containers/*/*-json.log | sort -hr | head
 { "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" } }
 ```
 
-改完重启 Docker 生效（会短暂中断所有容器，提前告知用户选时间）。已有的大日志文件不要直接 `rm`（容器还握着句柄，空间不释放），用 `truncate -s 0 <日志文件>` 清空。
+生效条件要说清：`daemon.json` 的日志轮转是**容器创建时**读取的配置，改完重启 Docker 只对**新建**容器生效，**已有容器必须重建**（`docker compose up -d --force-recreate` 或删后重建）才会采用新上限。重建会中断服务，提前告知用户选时间，并逐个服务重建验证，不要一次性全重建。
+
+已有的大日志文件不要直接 `rm`（容器还握着句柄，空间不释放）。`truncate -s 0 <日志文件>` 只能作为最后手段：它会立刻丢弃全部历史日志（排障证据没了），且应用若按文件偏移量续写可能产生空洞。用之前必须：先确认日志已无保留价值（或先摘录错误行）、用户明确同意、且已安排日志轮转+重建治本。优先顺序：配轮转 → 重建容器 → 观察新日志受控；磁盘已满到服务报错时才考虑 truncate 救急。
 
 ### journal 日志
 

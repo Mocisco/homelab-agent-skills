@@ -16,3 +16,6 @@ id_ed25519*
 .DS_Store
 .idea/
 .vscode/
+
+__pycache__/
+*.pyc

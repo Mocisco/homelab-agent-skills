@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Validate homelab-agent-skills repository content.
+
+Checks (standard library only):
+- every skills/<name>/SKILL.md has YAML frontmatter with name and description,
+  and the frontmatter name matches the directory name;
+- every skill contains the four required sections: required permissions,
+  supported systems, dangerous operations, approval steps
+  (所需权限 / 适用系统 / 危险操作 / 审批步骤);
+- no real-looking IPv4 addresses (127.0.0.1 / 0.0.0.0 allowed), email
+  addresses, or token-like secrets anywhere in the repo text files.
+
+Exit code 0 when clean, 1 when any problem is found.
+"""
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+REQUIRED_SECTIONS = ["所需权限", "适用系统", "危险操作", "审批步骤"]
+ALLOWED_IPS = {"127.0.0.1", "0.0.0.0"}
+TEXT_SUFFIXES = {".md", ".py", ".yml", ".yaml", ".txt", ".json", ".toml", ".sh"}
+
+IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
+TOKEN_RES = [
+    re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    re.compile(r"\b\d{8,}:[A-Za-z0-9_-]{30,}\b"),  # bot-token shape
+]
+
+
+def parse_frontmatter(text):
+    if not text.startswith("---\n"):
+        return None
+    end = text.find("\n---", 4)
+    if end == -1:
+        return None
+    fields = {}
+    for line in text[4:end].splitlines():
+        if ":" in line and not line.startswith((" ", "\t")):
+            key, _, value = line.partition(":")
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def check_skills(problems):
+    skills_dir = ROOT / "skills"
+    skill_files = sorted(skills_dir.glob("*/SKILL.md"))
+    if not skill_files:
+        problems.append("no skills found under skills/*/SKILL.md")
+        return 0
+    for path in skill_files:
+        rel = path.relative_to(ROOT)
+        text = path.read_text(encoding="utf-8")
+        fm = parse_frontmatter(text)
+        if fm is None:
+            problems.append(f"{rel}: missing YAML frontmatter")
+            continue
+        for key in ("name", "description"):
+            if not fm.get(key):
+                problems.append(f"{rel}: frontmatter missing '{key}'")
+        if fm.get("name") and fm["name"] != path.parent.name:
+            problems.append(
+                f"{rel}: frontmatter name '{fm['name']}' != directory '{path.parent.name}'"
+            )
+        for section in REQUIRED_SECTIONS:
+            if section not in text:
+                problems.append(f"{rel}: missing required section '{section}'")
+    return len(skill_files)
+
+
+def check_secrets(problems):
+    scanned = 0
+    for path in sorted(ROOT.rglob("*")):
+        if not path.is_file() or path.suffix not in TEXT_SUFFIXES:
+            continue
+        if ".git" in path.parts:
+            continue
+        rel = path.relative_to(ROOT)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        scanned += 1
+        for ip in IP_RE.findall(text):
+            if ip not in ALLOWED_IPS:
+                problems.append(f"{rel}: possible real IPv4 address {ip}")
+        for email in EMAIL_RE.findall(text):
+            if not email.endswith("@example.com"):
+                problems.append(f"{rel}: possible real email {email}")
+        for pattern in TOKEN_RES:
+            if pattern.search(text):
+                problems.append(f"{rel}: token-like secret matching {pattern.pattern!r}")
+    return scanned
+
+
+def main():
+    problems = []
+    skill_count = check_skills(problems)
+    scanned = check_secrets(problems)
+    if problems:
+        print("VALIDATION FAILED")
+        for problem in problems:
+            print(f"  - {problem}")
+        return 1
+    print(
+        f"validation ok: {skill_count} skills, {scanned} text files scanned, "
+        "frontmatter/sections complete, no real IP/email/token found"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -19,9 +19,11 @@ Runs entirely in temporary directories; touches nothing outside them.
    secret patterns catch planted IP/email/token samples.
 4. Certificate example execution with a temporary self-signed certificate
    and a simulated clock, without network access.
+5. Offline Compose configuration checks against the deployment example.
 """
 
 import importlib.util
+import json
 import re
 import shutil
 import os
@@ -37,11 +39,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = []
 
-# External commands the Bash example (and its test shims) actually run.
+# External commands used by the isolated tests.
 # Missing dependencies are a hard failure, never a skip: a green run must
 # mean every test really executed.
 REQUIRED_COMMANDS = ("bash", "sqlite3", "tar", "gzip", "sed", "find",
-                     "date", "mktemp", "openssl")
+                     "date", "mktemp", "openssl", "docker")
 
 
 def check_dependencies():
@@ -349,6 +351,51 @@ exec "{shutil.which('date')}" "$@"
               proc.returncode != 0 and "到期分级" not in proc.stdout)
 
 
+def test_compose_example():
+    text = (ROOT / "skills" / "docker-service-deploy" / "SKILL.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```yaml\n(.*?)```", text, re.S)
+    check("compose: one YAML example found", len(blocks) == 1)
+    if len(blocks) != 1:
+        return
+
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp)
+        (project / "compose.yaml").write_text(blocks[0], encoding="utf-8")
+        # Isolate interpolation from the caller and point at a nonexistent socket.
+        env = {"PATH": os.environ["PATH"], "HOME": tmp,
+               "DOCKER_HOST": f"unix://{tmp}/missing.sock"}
+        command = ["docker", "compose", "config", "--format", "json"]
+        missing = subprocess.run(command, cwd=tmp, env=env, capture_output=True, text=True)
+        check("compose: missing password rejected", missing.returncode != 0
+              and "PAPERBOX_ADMIN_PASSWORD" in missing.stderr, missing.stderr)
+        (project / ".env").write_text("PAPERBOX_ADMIN_PASSWORD=fixture\n", encoding="utf-8")
+        proc = subprocess.run(command, cwd=tmp, env=env, capture_output=True, text=True)
+        check("compose: example parses offline", proc.returncode == 0, proc.stderr)
+        if proc.returncode != 0:
+            return
+        services = json.loads(proc.stdout)["services"]
+        check("compose: only the example service", list(services) == ["paperbox"])
+        app = services.get("paperbox", {})
+        check("compose: fixed image version",
+              re.fullmatch(r"[^@]+:\d+\.\d+\.\d+", app.get("image", "")) is not None)
+        ports = app.get("ports", [])
+        check("compose: only the loopback web port", len(ports) == 1
+              and ports[0].get("host_ip") == "127.0.0.1"
+              and str(ports[0]["published"]) == "18080" and ports[0]["target"] == 8080)
+        check("compose: password from .env", app.get("environment", {}).get("ADMIN_PASSWORD") == "fixture")
+        mounts = {v["target"]: (v.get("source"), v.get("read_only", False))
+                  for v in app.get("volumes", [])}
+        check("compose: writable data and read-only config", mounts == {
+            "/app/data": (str(project / "data"), False),
+            "/app/config": (str(project / "config"), True),
+        })
+        check("compose: restart policy and resource limits", app.get("restart") == "unless-stopped"
+              and float(app.get("cpus", 0)) > 0 and int(app.get("mem_limit", 0)) > 0)
+        check("compose: log rotation", app.get("logging") == {
+            "driver": "json-file", "options": {"max-size": "10m", "max-file": "3"},
+        })
+
+
 def test_validator():
     proc = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "validate.py")],
@@ -380,6 +427,7 @@ def main():
     test_backup_flow()
     test_bash_backup_example()
     test_cert_expiry_example()
+    test_compose_example()
     test_validator()
     if FAILURES:
         print(f"\n{len(FAILURES)} test(s) failed: {', '.join(FAILURES)}")

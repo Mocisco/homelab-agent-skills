@@ -4,12 +4,15 @@
 
 变更：
 
+- **docker-service-deploy**：新增单台 VPS 的 Compose 部署流程和示例，包含部署前检查、审批、启动、上线验证、更新及回滚。
+- **tests/run_tests.py**：提取部署示例，用 Docker CLI 的 Compose 插件离线解析配置。
 - **cert-expiry-check**：新增 nginx 引用文件、certbot 管理证书和指定域名端口的只读检查，报告到期时间、剩余天数、颁发者和域名匹配情况，列明续期、配置修改和重载的审批及回滚步骤。
 - **README**：更新中英文技能列表与测试范围。
 - **tests/run_tests.py**：登记 OpenSSL 依赖，提取证书检查函数进行离线测试。
 
 验证范围：
 
+- 静态检查：执行 `docker compose config`，验证缺少口令时报错及临时 `.env` 插值，检查固定版本、回环端口、挂载、重启策略、资源上限和日志轮转。未拉取镜像或启动容器，未实测 VPS 部署、反代访问、更新和回滚。
 - 实际执行通过：`scripts/validate.py`、`tests/run_tests.py`。在临时目录生成自签证书，执行技能中的 Bash 函数，检查剩余整天、颁发者、域名匹配与不匹配、无效 PEM。
 - 模拟通过：替换当前时间，覆盖到期前后及 1、7、30 天分级边界；原有 Python 备份流程为模拟。
 - 未覆盖：真实 nginx 配置、certbot 清单、在线 TLS 握手及变更和回滚操作。

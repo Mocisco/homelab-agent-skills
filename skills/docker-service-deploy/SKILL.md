@@ -1,0 +1,113 @@
+---
+name: docker-service-deploy
+description: 用 Docker Compose 在单台 VPS 上部署自建服务。当用户说"帮我部署一个新服务""把这个应用用 compose 跑起来""升级后怎么退回去"，或首次上线、更新和回滚时使用。
+---
+
+# Docker 服务部署
+
+## 适用场景
+
+- 在一台 VPS 上新建独立的 Compose 项目，通过同机 nginx 提供 HTTPS 访问
+- 更新已有服务，验证新版本，失败时恢复旧版本和配套数据
+
+## 安全要求
+
+- Web 端口只绑定宿主机 `127.0.0.1`，对外访问走反代。数据库只走项目内部网络，不发布端口。管理后台端口禁止直连公网，与前台共用端口时限制管理路径访问。
+- **默认口令必须改**。首次启动前设置独立强口令；只能启动后修改的，先通过本机或 SSH 隧道完成初始化，确认默认口令失效后才开通反代。
+- 环境变量放项目的 `.env`（600），数据目录设 700。部署目录放在 Git 仓库外，若单独管理配置，先把 `.env` 和数据目录加入 `.gitignore`，确认未被跟踪。不要提交凭据或转发完整配置和原始日志。
+
+## 权限、系统、风险与审批
+
+- **所需权限**：能读写项目目录、运行 Docker 和 Compose（docker 组等同 root）。创建受限目录、调整属主和修改 nginx 配置按需用 sudo。
+- **适用系统**：Linux VPS（Debian/Ubuntu 优先），Docker Engine、Compose v2 或更高版本插件、ss、curl，nginx 运行在宿主机。
+- **危险操作**：覆盖已有部署、停机或重建容器、数据库迁移、开放外部访问、恢复覆盖数据、删除容器或数据卷。
+- **审批步骤**：① 先只读检查，列出项目、镜像版本、目录、端口、域名和访问限制，用户确认后再部署。② 中断服务、覆盖已有部署或删除容器、数据卷前，逐项说明对象、影响、备份和回滚方案，必须先获用户明确审批。③ 恢复数据前另行确认恢复时间点、覆盖范围和可能丢失的新增写入。
+
+## 操作步骤
+
+### 1. 部署前检查
+
+```bash
+docker version
+docker compose version
+docker compose ls -a
+docker ps -a --format 'table {{.Names}}\t{{.Ports}}'
+df -h
+free -h
+ss -ltn
+```
+
+核对 Docker 客户端和服务端、Compose 版本是否满足镜像要求。检查镜像和数据所在分区，给备份、更新时的新旧镜像和内存峰值留余量。确认项目名、目录、域名和宿主机端口未被占用；有冲突先停下来确认，不要停掉别人的服务腾端口。
+
+### 2. 准备目录和 compose.yaml
+
+以虚构服务 `paperbox` 为例。按实际镜像文档替换镜像地址、固定版本标签、环境变量名、容器端口和挂载路径，不用 `latest` 或省略标签。以下命令只用于已确认不存在的新目录：
+
+```bash
+umask 077
+mkdir /srv/paperbox && cd /srv/paperbox && mkdir config data && touch .env
+```
+
+确认创建成功。按容器进程的 UID/GID 设置 `data/` 属主，保证它可写。按应用要求准备 `config/`，确保容器进程能进入目录并读取配置文件。在 `.env` 填好 `PAPERBOX_ADMIN_PASSWORD`。在项目目录保存 `compose.yaml`：
+
+```yaml
+services:
+  paperbox:
+    image: registry.example.com/paperbox:1.4.2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18080:8080"
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config:ro
+    environment:
+      ADMIN_PASSWORD: "${PAPERBOX_ADMIN_PASSWORD:?请在 .env 设置独立强口令}"
+    cpus: 0.5
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+```
+
+`unless-stopped` 保留手动停机状态。按服务负载调整 CPU、内存上限和日志轮转大小、份数。应用直接写到数据目录的日志需另行轮转。
+
+### 3. 拉取镜像并启动
+
+在项目目录执行，任一步失败就停止。用静默校验避免打印展开后的口令：
+
+```bash
+docker compose config -q &&
+docker compose pull &&
+docker compose up -d
+```
+
+### 4. 上线验证
+
+```bash
+docker compose ps -a
+docker compose logs --tail 50 paperbox
+curl -sS --max-time 5 -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18080/
+```
+
+1. 确认端口只映射到回环地址，容器稳定运行、日志无启动或迁移错误，本机返回预期状态码。反复重启或 unhealthy 按 `docker-health-check` 排查，本机验证失败先别开放入口。
+2. 确认口令和访问限制生效，按 `nginx-reverse-proxy` 审批并配置 HTTPS，后端指向 `http://127.0.0.1:18080`。
+3. 从外部客户端运行 `curl -sS --max-time 10 -o /dev/null -w '%{http_code}\n' https://paperbox.example.com/`，核对证书和预期响应，再用浏览器验证登录、关键功能和管理路径访问限制。报告版本、端口、本机与外部验证结果，未验证项单列。
+
+### 5. 更新
+
+1. 核对升级路径和迁移要求。获批后暂停写入，按 `service-backup` 备份数据库、数据卷、配置目录、`compose.yaml`、`.env` 和反代配置，验证可恢复后再继续。
+2. 用 `docker compose images` 记录旧镜像标签和 ID，保留旧镜像，核对旧标签仍对应原 ID。记录配套备份时间点。
+3. 修改为新版本标签，重复第 3、4 步，核对原有数据可读、功能正常后再恢复写入。验证失败按下面步骤回滚。
+
+## 回滚
+
+- **首次部署失败**：按获批方案撤销本次反代变更，执行 `docker compose stop`，保留容器、配置和数据供排查。不要用 `down -v` 清场。
+- **更新失败**：暂停入口和写入，按获批方案停止新版本，另存当前数据。恢复获单独批准后，将升级前备份还原到干净目录，恢复配套的数据库、配置、`.env` 和旧版 Compose 文件，核对挂载路径、权限及旧镜像 ID。执行 `docker compose config -q && docker compose up -d --pull never`，恢复原反代配置，重复第 4 步并核对旧数据，验证通过后恢复流量和写入。
+
+## 常见坑
+
+- Shell 中同名变量会覆盖 `.env` 的插值，启动前检查变量来源，不要把值打印到报告里
+- 改了镜像标签或环境变量只执行 `restart` 不会应用新配置，要用 `up -d` 重建受影响的容器
+- 新版启动时可能自动升级数据库结构，直接让旧镜像读迁移后的库可能再次失败

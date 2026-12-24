@@ -32,7 +32,7 @@ description: 服务器 TLS 证书到期检查。当用户说"证书还有几天�
 ```bash
 sudo grep -nE '^[[:space:]]*(include|server_name|ssl_certificate)[[:space:]]' \
   /etc/nginx/nginx.conf /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf
-sudo find /etc/letsencrypt/live -name fullchain.pem -print
+sudo find -L /etc/letsencrypt/live -mindepth 2 -maxdepth 2 -name fullchain.pem -print
 ```
 
 ### 2. 检查文件

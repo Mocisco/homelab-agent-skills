@@ -368,7 +368,7 @@ def test_compose_example():
         missing = subprocess.run(command, cwd=tmp, env=env, capture_output=True, text=True)
         check("compose: missing password rejected", missing.returncode != 0
               and "PAPERBOX_ADMIN_PASSWORD" in missing.stderr, missing.stderr)
-        (project / ".env").write_text("PAPERBOX_ADMIN_PASSWORD=fixture\n", encoding="utf-8")
+        (project / ".env").write_text("PAPERBOX_ADMIN_PASSWORD='fixture$NAME'\n", encoding="utf-8")
         proc = subprocess.run(command, cwd=tmp, env=env, capture_output=True, text=True)
         check("compose: example parses offline", proc.returncode == 0, proc.stderr)
         if proc.returncode != 0:
@@ -382,7 +382,9 @@ def test_compose_example():
         check("compose: only the loopback web port", len(ports) == 1
               and ports[0].get("host_ip") == "127.0.0.1"
               and str(ports[0]["published"]) == "18080" and ports[0]["target"] == 8080)
-        check("compose: password from .env", app.get("environment", {}).get("ADMIN_PASSWORD") == "fixture")
+        # Some Compose versions escape literal dollars as $$ in config output.
+        password = app.get("environment", {}).get("ADMIN_PASSWORD")
+        check("compose: literal dollar from .env", password in ("fixture$NAME", "fixture$$NAME"))
         mounts = {v["target"]: (v.get("source"), v.get("read_only", False))
                   for v in app.get("volumes", [])}
         check("compose: writable data and read-only config", mounts == {

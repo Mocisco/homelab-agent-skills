@@ -48,7 +48,7 @@ umask 077
 mkdir /srv/paperbox && cd /srv/paperbox && mkdir config data && touch .env
 ```
 
-确认创建成功。按容器进程的 UID/GID 设置 `data/` 属主，保证它可写。按应用要求准备 `config/`，确保容器进程能进入目录并读取配置文件。在 `.env` 填好 `PAPERBOX_ADMIN_PASSWORD`。在项目目录保存 `compose.yaml`：
+确认创建成功。按容器进程的 UID/GID 设置 `data/` 属主，保证它可写。按应用要求准备 `config/`，确保容器进程能进入目录并读取配置文件。在 `.env` 填好 `PAPERBOX_ADMIN_PASSWORD`，值用单引号包裹，避免 `$` 触发变量替换，值内单引号写成 `\'`。在项目目录保存 `compose.yaml`：
 
 ```yaml
 services:

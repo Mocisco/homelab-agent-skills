@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.2.2 - 2026-12-24
+
+变更：
+
+- **service-backup**：过期清理由宽松的 `db-*.sqlite3` / `data-*.tar.gz` 匹配改为严格匹配时间戳文件名 `db-YYYYMMDD-HHMMSS.sqlite3` / `data-YYYYMMDD-HHMMSS.tar.gz`（GNU find `-regextype posix-extended` 正则），`db-manual.sqlite3`、`data-manual.tar.gz` 等手动备份不再被误删。
+- **tests/run_tests.py**：新增手动命名与非时间戳命名的回归用例（Bash 实际执行与 Python 模拟各一份），断言清理后仍保留、受管时间戳过期文件仍被清；删除原有 SKIP 逻辑，外部依赖（bash、sqlite3、tar、gzip、sed、find、date、mktemp）缺失时直接失败并列明缺什么，退出码非零。
+- **.github/workflows/validate.yml**：新增安装测试依赖并逐项确认命令存在的步骤，依赖不齐 CI 直接失败。
+- **README**：中英文测试描述更新，写明测试包含实际执行 Bash 示例的隔离测试（损坏/空快照/归档失败时旧备份保留），不只是 Python 模拟。
+
+验证范围：
+
+- 实际执行通过：`scripts/validate.py`；`tests/run_tests.py` 全部用例，包括 Bash 示例在临时目录真实运行与新增的手动备份回归断言；依赖缺失路径以受限 PATH 实际运行确认退出码非零。
+- 模拟通过：Python 版备份流程为顺序模拟。
+- 未覆盖：真实服务器集成测试；CI 结果以 GitHub Actions 实际运行为准（workflow 文件推送需经浏览器，见仓库 Actions）。
+
 ## v0.2.1 - 2026-12-24
 
 变更：

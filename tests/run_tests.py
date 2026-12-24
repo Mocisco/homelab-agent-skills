@@ -11,8 +11,10 @@ Runs entirely in temporary directories; touches nothing outside them.
    skills/service-backup/SKILL.md and actually runs it in a temporary
    directory (success, corrupt snapshot, empty snapshot, archive failure).
    Asserts old managed backups survive every failure, cleanup only removes
-   expired files matching the skill's naming convention, and unrelated
-   files in the backup directory are never deleted.
+   expired files strictly matching the timestamp naming convention, and
+   manual backups (db-manual.sqlite3 etc.) and unrelated files in the
+   backup directory are never deleted. Missing external dependencies
+   (bash/sqlite3/tar/...) fail the run; nothing is skipped.
 3. Validator self-test: scripts/validate.py passes on this repo, and its
    secret patterns catch planted IP/email/token samples.
 """
@@ -31,6 +33,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILURES = []
+
+# External commands the Bash example (and its test shims) actually run.
+# Missing dependencies are a hard failure, never a skip: a green run must
+# mean every test really executed.
+REQUIRED_COMMANDS = ("bash", "sqlite3", "tar", "gzip", "sed", "find",
+                     "date", "mktemp")
+
+
+def check_dependencies():
+    missing = [cmd for cmd in REQUIRED_COMMANDS if not shutil.which(cmd)]
+    if missing:
+        print(f"[FAIL] missing test dependencies: {', '.join(missing)} "
+              f"(install them; tests are not skipped)")
+        return False
+    print(f"[PASS] test dependencies present: {', '.join(REQUIRED_COMMANDS)}")
+    return True
 
 
 def check(name, condition, detail=""):
@@ -89,10 +107,12 @@ def run_backup(data_dir, backup_dir, stamp, corrupt_snapshot=False):
     if result != "ok" or rows != 3:
         return False
 
-    # 3) verification passed -> only now clean expired backups (>7 days)
+    # 3) verification passed -> only now clean expired backups (>7 days),
+    #    strictly timestamp-named managed files; manual backups survive
+    managed = re.compile(r"(db|data)-\d{8}-\d{6}\.(sqlite3|tar\.gz)$")
     cutoff = time.time() - 7 * 86400
     for old in backup_dir.iterdir():
-        if old.stat().st_mtime < cutoff:
+        if managed.fullmatch(old.name) and old.stat().st_mtime < cutoff:
             old.unlink()
     return True
 
@@ -108,8 +128,11 @@ def test_backup_flow():
 
         old_backup = backup_dir / "db-20000101-000000.sqlite3"
         old_backup.write_bytes(b"old")
+        manual_backup = backup_dir / "db-manual.sqlite3"
+        manual_backup.write_bytes(b"manual")
         old_time = time.time() - 30 * 86400
         os.utime(old_backup, (old_time, old_time))
+        os.utime(manual_backup, (old_time, old_time))
 
         # failure path first: corrupt snapshot -> old backup must survive
         ok = run_backup(data_dir, backup_dir, "20990101-000000", corrupt_snapshot=True)
@@ -120,6 +143,7 @@ def test_backup_flow():
         ok = run_backup(data_dir, backup_dir, "20990102-000000")
         check("backup: healthy backup succeeds", ok is True)
         check("backup: expired backup cleaned after verification", not old_backup.exists())
+        check("backup: manual backup not deleted by cleanup", manual_backup.exists())
         snap = backup_dir / "db-20990102-000000.sqlite3"
         check("backup: snapshot file exists", snap.exists())
         with tarfile.open(backup_dir / "data-20990102-000000.tar.gz", "r:gz") as tar:
@@ -161,6 +185,10 @@ def run_bash_backup(tmp, shim=None):
         "db-20000101-000000.sqlite3": old_time,      # expired, managed
         "data-20000101-000000.tar.gz": old_time,     # expired, managed
         "notes.txt": old_time,                       # expired, NOT managed
+        "db-manual.sqlite3": old_time,               # manual backup, must survive
+        "data-manual.tar.gz": old_time,              # manual backup, must survive
+        "db-20000101.sqlite3": old_time,             # no time part, must survive
+        "data-20000101-0000.tar.gz": old_time,       # short time part, must survive
         "db-20990101-000000.sqlite3": recent_time,   # managed, within retention
     }
     for name, mtime in fixtures.items():
@@ -205,8 +233,10 @@ exec "{real_tar}" "$@"
 
 
 def test_bash_backup_example():
-    if not all(shutil.which(cmd) for cmd in ("bash", "sqlite3", "tar")):
-        print("[SKIP] bash backup example: bash/sqlite3/tar not available")
+    missing = [cmd for cmd in REQUIRED_COMMANDS if not shutil.which(cmd)]
+    if missing:
+        check("bash example: dependencies present", False,
+              f"missing: {', '.join(missing)}")
         return
     check("bash example: script found in SKILL.md", extract_backup_script() is not None)
 
@@ -215,9 +245,12 @@ def test_bash_backup_example():
         proc, backup_dir = run_bash_backup(Path(tmp))
         check("bash example: healthy run exits 0", proc.returncode == 0,
               proc.stdout + proc.stderr)
+        stamp_re = re.compile(r"(db|data)-\d{8}-\d{6}\.(sqlite3|tar\.gz)$")
         new_snaps = [f for f in backup_dir.glob("db-*.sqlite3")
-                     if f.name != "db-20990101-000000.sqlite3"]
-        new_archives = list(backup_dir.glob("data-*.tar.gz"))
+                     if stamp_re.fullmatch(f.name)
+                     and f.name != "db-20990101-000000.sqlite3"]
+        new_archives = [f for f in backup_dir.glob("data-*.tar.gz")
+                        if stamp_re.fullmatch(f.name)]
         check("bash example: new snapshot and archive created",
               len(new_snaps) == 1 and len(new_archives) == 1,
               str(sorted(f.name for f in backup_dir.iterdir())))
@@ -226,6 +259,12 @@ def test_bash_backup_example():
               and not (backup_dir / "data-20000101-000000.tar.gz").exists())
         check("bash example: unrelated old file not deleted",
               (backup_dir / "notes.txt").exists())
+        check("bash example: manual backups not deleted by cleanup",
+              (backup_dir / "db-manual.sqlite3").exists()
+              and (backup_dir / "data-manual.tar.gz").exists())
+        check("bash example: non-timestamp names not deleted by cleanup",
+              (backup_dir / "db-20000101.sqlite3").exists()
+              and (backup_dir / "data-20000101-0000.tar.gz").exists())
         check("bash example: recent managed backup kept",
               (backup_dir / "db-20990101-000000.sqlite3").exists())
         if new_archives:
@@ -274,6 +313,8 @@ def test_validator():
 
 
 def main():
+    if not check_dependencies():
+        return 1
     test_backup_flow()
     test_bash_backup_example()
     test_validator()

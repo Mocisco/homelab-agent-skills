@@ -56,7 +56,7 @@ python3 scripts/validate.py
 python3 tests/run_tests.py
 ```
 
-校验脚本检查技能格式、必要章节及常见敏感信息特征。现有测试在临时目录中模拟 SQLite 备份流程，验证备份检查失败时旧备份不会被清理。
+校验脚本检查技能格式、必要章节及常见敏感信息特征。测试分两部分：一部分在临时目录中模拟 SQLite 备份流程；另一部分把 service-backup 技能里的 Bash 示例提取出来实际运行，覆盖正常、损坏快照、空快照和归档失败，验证失败时旧备份不会被清理，手动命名的备份也不会被过期清理误删。缺测试依赖时测试直接失败，不会跳过。
 
 GitHub Actions 已配置为在 push 和 PR 时运行上述检查。目前尚未覆盖全部技能的真实服务器集成测试，使用前请结合自己的系统和服务配置确认。
 
@@ -88,7 +88,7 @@ Copy the desired folders from `skills/` to your agent's skills directory. Follow
 
 The skills prioritize inspection, explicit approval for destructive changes, backups, and verification. They are instructions, not an enforcement mechanism or a replacement for least-privilege access.
 
-Run `python3 scripts/validate.py` and `python3 tests/run_tests.py` to check the repository. The current tests cover skill validation and an isolated backup-flow simulation, not full production integration testing.
+Run `python3 scripts/validate.py` and `python3 tests/run_tests.py` to check the repository. The tests cover skill validation, an isolated backup-flow simulation, and actually executing the service-backup Bash example in a temporary directory (healthy run, corrupt snapshot, empty snapshot, archive failure), asserting old and manually named backups survive. Missing test dependencies fail the run instead of skipping. This is not full production integration testing.
 
 See the [example report](examples/inspection-report.example.md), [changelog](CHANGELOG.md), and [contribution guide](CONTRIBUTING.md).
 

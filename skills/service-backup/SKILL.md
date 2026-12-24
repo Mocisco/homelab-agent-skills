@@ -80,16 +80,19 @@ fi
 # 3) 可恢复验证（抽查）：解到临时目录确认可读
 TMP=$(mktemp -d); tar -xzf "$ARCHIVE" -C "$TMP"; rm -rf "$TMP"
 
-# 4) 校验全部通过后，才清理过期旧备份。只删本技能管理、命名符合
-#    db-<时间戳>.sqlite3 / data-<时间戳>.tar.gz 约定且超出保留期的文件，
-#    不扫备份目录里的其他文件。
-find "$BACKUP_DIR" -maxdepth 1 -type f \
-  \( -name 'db-*.sqlite3' -o -name 'data-*.tar.gz' \) \
+# 4) 校验全部通过后，才清理过期旧备份。只删本技能管理、文件名严格
+#    匹配 db-YYYYMMDD-HHMMSS.sqlite3 / data-YYYYMMDD-HHMMSS.tar.gz
+#    时间戳格式且超出保留期的文件。不要用 db-*.sqlite3 这类宽松匹配：
+#    db-manual.sqlite3 等手动备份会被误删。手动命名、改名或格式不符
+#    的文件一律不碰。（-regextype 为 GNU find 写法，Linux 可用。）
+find "$BACKUP_DIR" -maxdepth 1 -type f -regextype posix-extended \
+  \( -regex '.*/db-[0-9]{8}-[0-9]{6}\.sqlite3' \
+     -o -regex '.*/data-[0-9]{8}-[0-9]{6}\.tar\.gz' \) \
   -mtime +"$RETENTION_DAYS" -delete
 ```
 
 - `set -euo pipefail`：任何一步失败立刻停，旧备份全部保留；失败时生成的新文件留在原地供排查，不要当作可用备份
-- 文件名带时间戳，方便判断新鲜度；清理只认上面的命名约定，改名或手工放进备份目录的文件不会被自动删除
+- 文件名带时间戳，方便判断新鲜度；清理严格匹配 `db-YYYYMMDD-HHMMSS.sqlite3` / `data-YYYYMMDD-HHMMSS.tar.gz` 格式，`db-manual.sqlite3` 这类手动备份、改名文件不会被自动删除
 - 用 cron 或 systemd timer 定时，选凌晨低峰；脚本失败要能被发现（写日志，或失败时发通知）
 
 ## 保留策略
@@ -116,4 +119,4 @@ find "$BACKUP_DIR" -maxdepth 1 -type f \
 - 备份脚本在跑但目标磁盘满了，每次都失败没人知道——巡检时要查最新备份的时间戳
 - 备份了数据没备份 compose 配置和 `.env`，恢复时不知道原来怎么部署的
 - 把备份放在容器数据卷里，删卷时一起没了
-- 清理范围写错把备份删光：`find` 必须限定目录层级和本技能的命名约定，启用前先去掉 `-delete` 看候选清单
+- 清理范围写错把备份删光：`find` 必须限定目录层级并严格匹配时间戳文件名（宽松的 `db-*.sqlite3` 会误删手动备份），启用前先去掉 `-delete` 看候选清单

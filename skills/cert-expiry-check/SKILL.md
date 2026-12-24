@@ -62,8 +62,12 @@ check_cert() (
   else
     level=正常
   fi
-  openssl x509 -noout -issuer -checkhost "$host" <<<"$leaf"
   printf '%s 剩余整天=%d 到期分级=%s\n' "$end" "$days" "$level"
+  # 部分版本的 OpenSSL 在域名不匹配时返回非零，保留到期分级和匹配结果。
+  result=$(openssl x509 -noout -issuer -checkhost "$host" <<<"$leaf") || {
+    [[ "$result" == *"does NOT match certificate"* ]] || exit 1
+  }
+  printf '%s\n' "$result"
 )
 ```
 

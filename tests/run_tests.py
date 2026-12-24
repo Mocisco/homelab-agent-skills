@@ -340,7 +340,8 @@ exec "{shutil.which('date')}" "$@"
                   proc.stdout + proc.stderr)
 
         proc = run(day, "other.example.com")
-        check("cert: hostname mismatch reported", "does NOT match" in proc.stdout
+        check("cert: hostname mismatch reported", proc.returncode == 0
+              and "does NOT match" in proc.stdout
               and "到期分级=紧急" in proc.stdout, proc.stdout + proc.stderr)
         cert.write_text("invalid certificate", encoding="utf-8")
         proc = run(day)

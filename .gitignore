@@ -1,0 +1,18 @@
+# 本地备份与临时文件
+*.bak
+*.bak-*
+backups/
+*.tar.gz
+*.sqlite3
+
+# 密钥与凭据，永不入库
+.env
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+
+# 系统与编辑器
+.DS_Store
+.idea/
+.vscode/

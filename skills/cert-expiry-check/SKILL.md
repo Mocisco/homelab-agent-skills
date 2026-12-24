@@ -27,7 +27,7 @@ description: 服务器 TLS 证书到期检查。当用户说"证书还有几天�
 ### 1. 列出待查证书
 
 - **nginx**：从主配置开始，按 `include` 逐层查启用的文件。按 `server` 块记录 `server_name` 和每条 `ssl_certificate`，包括从上层继承的证书。下例用于定位指令，跨行、变量路径和自定义目录需另行核实。
-- **certbot**：默认从已有清单取 `Certificate Path` 和 `Domains`，或直接查 `live` 下各目录的 `fullchain.pem`，包括未挂到 nginx 的证书。需要刷新清单时，`sudo certbot certificates` 可能写日志和锁文件，先确认用户允许。
+- **certbot**：每次遍历当前配置目录下的 `live/*/fullchain.pem`（自定义 `--config-dir` 时替换下例路径），包括未挂到 nginx 的证书。已有清单的 `Certificate Path` 和 `Domains` 仅供交叉核对。目录无法完整读取时标“未核实”。刷新清单用 `sudo certbot certificates`，可能写日志和锁文件，先确认用户允许。
 
 ```bash
 sudo grep -nE '^[[:space:]]*(include|server_name|ssl_certificate)[[:space:]]' \

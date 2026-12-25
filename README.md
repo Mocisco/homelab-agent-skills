@@ -31,9 +31,35 @@ git clone https://github.com/Mocisco/homelab-agent-skills.git
 
 将 `skills/` 下需要的技能目录复制到你的 Agent 技能目录。Claude Code、Codex 等支持 Agent Skills 的工具可以按各自的安装方式使用。
 
+以 `docker-health-check` 为例，在克隆目录的上一级执行。将目标目录换成你的 Agent 实际读取的技能目录。已有同名技能时先比较版本。
+
+**Bash**
+
+```bash
+dest="$HOME/.agents/skills"
+mkdir -p "$dest" && cp -Rn homelab-agent-skills/skills/docker-health-check "$dest/"
+```
+
+**Windows PowerShell**
+
+```powershell
+$dest = Join-Path $HOME '.agents/skills'
+New-Item -ItemType Directory -Force -Path $dest | Out-Null
+if (-not (Test-Path (Join-Path $dest 'docker-health-check'))) {
+    Copy-Item -Recurse -LiteralPath './homelab-agent-skills/skills/docker-health-check' -Destination $dest
+}
+```
+
+重新加载技能后，请 Agent 使用 `docker-health-check` 列出只读检查步骤，确认它能找到技能。Windows 命令仅用于安装，Linux 运维脚本仍在目标服务器执行。
+
 只安装需要的技能即可。执行运维任务前，Agent 仍需要获得相应的服务器访问权限。
 
 ## 怎么用
+
+> 只读检查 Docker，找出反复重启的容器，先不要改配置。
+
+示例回复（虚构数据）：「12 个容器中有 1 个异常。两次采样间隔 5 分钟，worker 的重启次数从 3 增至 8。建议检查退出码和脱敏日志。本次未重启容器或修改配置。」
+
 
 安装后，直接向 Agent 描述任务，例如：
 
@@ -58,7 +84,7 @@ python3 scripts/validate.py
 python3 tests/run_tests.py
 ```
 
-校验脚本检查技能格式、必要章节及常见敏感信息特征。测试在临时目录中模拟 SQLite 备份流程，并提取 service-backup 的 Bash 示例实际运行，覆盖正常、损坏快照、空快照和归档失败，验证失败时旧备份不会被清理，手动命名的备份也不会被过期清理误删。
+校验脚本检查技能格式、必要章节及常见敏感信息特征。测试在临时目录中模拟 SQLite 备份流程，并提取 service-backup 的 Bash 示例实际运行，覆盖正常、源库缺失或为空、业务表不匹配、未配置表名、损坏快照、空快照和归档失败，验证失败时旧备份不会被清理，手动命名的备份也不会被过期清理误删。
 
 证书测试用 OpenSSL 3.x 生成临时自签证书，离线执行 cert-expiry-check 的 Bash 函数，模拟检查时间验证剩余天数和预警分级，同时检查颁发者、域名匹配和无效证书处理。缺测试依赖时测试直接失败，不会跳过。
 

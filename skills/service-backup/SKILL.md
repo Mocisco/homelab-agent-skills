@@ -50,19 +50,31 @@ docker inspect -f '{{.Name}} {{range .Mounts}}{{.Source}} -> {{.Destination}} {{
 3. **可恢复验证**（至少抽查）：把新备份解到临时目录确认能打开，条件允许时起临时容器验证能登录、数据在。
 4. **清理过期旧备份**：只有第 2 步（及当次要求的第 3 步）全部通过后，才按保留策略删除过期文件。
 
+首次运行或升级时，在定时任务中设置 `EXPECTED_TABLE`，填入已确认的关键业务表名（例如 `users`）。未配置时脚本会退出。表存在只能验证基本结构，仍需核对业务数据和恢复结果。
+
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
+if [[ ! ${EXPECTED_TABLE:-} =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
+  echo "Set EXPECTED_TABLE to a simple SQL identifier" >&2
+  exit 1
+fi
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups/<service>}"
 DATA_DIR="${DATA_DIR:-/path/to/data}"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
+DB="$DATA_DIR/db.sqlite3"
+if [[ ! -f "$DB" || ! -s "$DB" || ! -r "$DB" ]]; then
+  echo "Missing, empty or unreadable database: $DB" >&2
+  exit 1
+fi
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
 STAMP=$(date +%Y%m%d-%H%M%S)
 SNAP="$BACKUP_DIR/db-$STAMP.sqlite3"
 ARCHIVE="$BACKUP_DIR/data-$STAMP.tar.gz"
 
 # 1) 生成新备份：SQLite 一致性快照（禁止 cp/打包正在写入的原文件及 -wal/-shm）
-sqlite3 "$DATA_DIR/db.sqlite3" ".backup '$SNAP'"
+sqlite3 -readonly "$DB" ".backup '$SNAP'"
 # 打包附件等静态文件，排除 SQLite 原文件与伴随文件，快照单独保留
 tar -czf "$ARCHIVE" -C "$DATA_DIR" \
   --exclude='db.sqlite3' --exclude='db.sqlite3-wal' --exclude='db.sqlite3-shm' .
@@ -73,8 +85,15 @@ chmod 600 "$SNAP" "$ARCHIVE"
 if [ ! -s "$SNAP" ]; then echo "snapshot empty: $SNAP" >&2; exit 1; fi
 if [ ! -s "$ARCHIVE" ]; then echo "archive empty: $ARCHIVE" >&2; exit 1; fi
 tar -tzf "$ARCHIVE" > /dev/null
-if [ "$(sqlite3 "$SNAP" 'PRAGMA integrity_check;')" != "ok" ]; then
+if [ "$(sqlite3 -readonly "$SNAP" 'PRAGMA integrity_check;')" != "ok" ]; then
   echo "integrity_check failed: $SNAP" >&2; exit 1
+fi
+
+# 结构完整的空库或其他服务的数据库也可能通过 integrity_check。
+tables=$(sqlite3 -readonly "$SNAP" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='$EXPECTED_TABLE' COLLATE NOCASE;")
+if [[ "$tables" != 1 ]]; then
+  echo "Expected table missing: $EXPECTED_TABLE" >&2
+  exit 1
 fi
 
 # 3) 可恢复验证（抽查）：解到临时目录确认可读

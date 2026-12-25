@@ -4,6 +4,8 @@
 
 变更：
 
+- **升级提醒**：使用新版 service-backup 示例前，请为定时任务设置 `EXPECTED_TABLE` 为实际业务表名。缺少配置、源库缺失或为空、快照缺少指定表时停止执行，保留旧备份。
+
 - **docker-service-deploy**：新增单台 VPS 的 Compose 部署流程和示例，包含部署前检查、审批、启动、上线验证、更新及回滚。
 - **tests/run_tests.py**：提取部署示例，用 Docker CLI 的 Compose 插件离线解析配置。
 - **cert-expiry-check**：新增 nginx 引用文件、certbot 管理证书和指定域名端口的只读检查，报告到期时间、剩余天数、颁发者和域名匹配情况，列明续期、配置修改和重载的审批及回滚步骤。

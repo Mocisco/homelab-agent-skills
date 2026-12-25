@@ -28,6 +28,7 @@ import re
 import shutil
 import os
 import sqlite3
+from contextlib import closing
 import ssl
 import subprocess
 import sys
@@ -103,10 +104,9 @@ def run_backup(data_dir, backup_dir, stamp, corrupt_snapshot=False):
     if any(n.startswith("db.sqlite3") for n in names):
         return False
     try:
-        conn = sqlite3.connect(snap)
-        result = conn.execute("PRAGMA integrity_check").fetchone()[0]
-        rows = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
-        conn.close()
+        with closing(sqlite3.connect(snap)) as conn:
+            result = conn.execute("PRAGMA integrity_check").fetchone()[0]
+            rows = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
     except sqlite3.DatabaseError:
         return False
     if result != "ok" or rows != 3:
@@ -204,7 +204,17 @@ def run_bash_backup(tmp, shim=None):
     env = dict(os.environ)
     env.update({"BACKUP_DIR": str(backup_dir), "DATA_DIR": str(data_dir),
                 "RETENTION_DAYS": "7"})
-    if shim:
+    env["EXPECTED_TABLE"] = "items"
+    db = data_dir / "db.sqlite3"
+    if shim == "missing-source":
+        db.unlink()
+    elif shim == "empty-source":
+        db.write_bytes(b"")
+    elif shim == "wrong-schema":
+        env["EXPECTED_TABLE"] = "users"
+    elif shim == "unset-table":
+        del env["EXPECTED_TABLE"]
+    elif shim:
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
         real_sqlite3 = shutil.which("sqlite3")
@@ -279,11 +289,17 @@ def test_bash_backup_example():
                   not any("db.sqlite3" in n for n in names), str(names))
 
     # failure paths: old managed backups must survive
-    for shim, label in (("corrupt", "corrupt snapshot"),
+    for shim, label in (("missing-source", "missing source"),
+                        ("empty-source", "empty source"),
+                        ("wrong-schema", "missing business table"),
+                        ("unset-table", "missing table setting"),
+                        ("corrupt", "corrupt snapshot"),
                         ("empty", "empty snapshot"),
                         ("tar-fail", "archive failure")):
         with tempfile.TemporaryDirectory() as tmp:
             proc, backup_dir = run_bash_backup(Path(tmp), shim=shim)
+            if shim == "missing-source":
+                check("missing source was not created", not (Path(tmp) / "data/db.sqlite3").exists())
             check(f"bash example: {label} exits nonzero", proc.returncode != 0,
                   proc.stdout + proc.stderr)
             check(f"bash example: old backups retained on {label}",

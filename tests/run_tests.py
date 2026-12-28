@@ -20,6 +20,7 @@ Runs entirely in temporary directories; touches nothing outside them.
 4. Certificate example execution with a temporary self-signed certificate
    and a simulated clock, without network access.
 5. Offline Compose configuration checks against the deployment example.
+6. Sandboxed command and template checks for the other five skills.
 """
 
 import importlib.util
@@ -414,6 +415,181 @@ def test_compose_example():
         })
 
 
+def skill_blocks(name, language):
+    text = (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+    return re.findall(rf"```{language}\n(.*?)```", text, re.S)
+
+
+def example_block(name, marker):
+    blocks = [block for block in skill_blocks(name, "bash") if marker in block]
+    check(f"{name}: example containing {marker} found once", len(blocks) == 1)
+    return blocks[0] if len(blocks) == 1 else None
+
+
+def mock_commands(tmp, commands):
+    bin_dir = tmp / "bin"
+    bin_dir.mkdir()
+    for name, body in commands.items():
+        write_shim(bin_dir, name, body)
+    log = tmp / "calls"
+    env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+               TEST_CALLS=str(log), HOME=str(tmp))
+    return env, log
+
+
+def run_example(block, tmp, env):
+    return subprocess.run(["bash", "-c", block], cwd=tmp, env=env,
+                          capture_output=True, text=True)
+
+
+def test_disk_cleanup_example():
+    preview = example_block("disk-cleanup", "docker images -f dangling=true")
+    prune = example_block("disk-cleanup", "docker image prune -a")
+    blocks = skill_blocks("disk-cleanup", "json")
+    check("disk-cleanup: log rotation JSON", len(blocks) == 1
+          and json.loads(blocks[0]) == {"log-driver": "json-file", "log-opts": {
+              "max-size": "10m", "max-file": "3"}})
+    if preview is None or prune is None:
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        env, log = mock_commands(tmp, {"docker": 'printf "%s\n" "$*" >> "$TEST_CALLS"\n'})
+        proc = run_example(preview, tmp, env)
+        calls = log.read_text().splitlines() if log.exists() else []
+        check("disk-cleanup: preview is read-only", proc.returncode == 0
+              and len(calls) == 5 and all("prune" not in call for call in calls), proc.stderr)
+        log.unlink(missing_ok=True)
+        proc = run_example(prune, tmp, env)
+        check("disk-cleanup: prune only in separate block", proc.returncode == 0
+              and log.read_text().splitlines() == ["image prune -a", "builder prune"], proc.stderr)
+
+
+def test_docker_health_example():
+    listing = example_block("docker-health-check", "docker ps -a --format")
+    restarts = example_block("docker-health-check", "docker inspect -f")
+    logs = example_block("docker-health-check", "docker logs --tail 100")
+    if None in (listing, restarts, logs):
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        env, log = mock_commands(tmp, {"docker": '''printf "%s\n" "$*" >> "$TEST_CALLS"
+case "$1 $2" in
+  "ps -aq") echo fixture-id ;;
+  "logs --tail") printf 'normal\nERROR fixture failure\n' ;;
+esac
+'''})
+        for block in (listing, restarts, logs.replace("<容器名>", "fixture-id")):
+            proc = run_example(block, tmp, env)
+            check("docker-health-check: offline example exits cleanly", proc.returncode == 0,
+                  proc.stderr)
+            if "logs --tail" in block:
+                check("docker-health-check: error filtering", "ERROR fixture failure" in proc.stdout
+                      and "normal" not in proc.stdout, proc.stdout + proc.stderr)
+        calls = log.read_text()
+        check("docker-health-check: bounded logs and inspect fields", "logs --tail 100 fixture-id" in calls
+              and "restarts=" in calls and "inspect -f" in calls
+              and not any(word in calls for word in ("restart ", " rm ", " prune")))
+
+
+def test_docker_deploy_example():
+    startup = example_block("docker-service-deploy", "docker compose config -q &&")
+    if startup is None:
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        env, log = mock_commands(tmp, {"docker": '''printf "%s\n" "$*" >> "$TEST_CALLS"
+if [[ "$TEST_CONFIG_FAIL" == 1 && "$*" == "compose config -q" ]]; then exit 1; fi
+'''})
+        proc = run_example(startup, tmp, env)
+        check("docker-service-deploy: ordered config, pull, up", proc.returncode == 0
+              and log.read_text().splitlines() == ["compose config -q", "compose pull", "compose up -d"],
+              proc.stderr)
+        log.unlink()
+        env["TEST_CONFIG_FAIL"] = "1"
+        proc = run_example(startup, tmp, env)
+        check("docker-service-deploy: failed validation prevents pull", proc.returncode != 0
+              and log.read_text().splitlines() == ["compose config -q"], proc.stderr)
+
+
+def test_nginx_example():
+    blocks = skill_blocks("nginx-reverse-proxy", "nginx")
+    check("nginx: one site template", len(blocks) == 1)
+    if len(blocks) != 1:
+        return
+    template = blocks[0]
+    check("nginx: loopback backend and HTTPS redirect", "proxy_pass http://127.0.0.1:8080;" in template
+          and "return 301 https://$host$request_uri;" in template
+          and "proxy_set_header Upgrade $http_upgrade;" in template)
+    text = (ROOT / "skills" / "nginx-reverse-proxy" / "SKILL.md").read_text(encoding="utf-8")
+    gate = re.findall(r"`(sudo nginx -t && sudo systemctl reload nginx)`", text)
+    check("nginx: guarded reload command present", len(gate) == 1)
+    if len(gate) != 1:
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        env, log = mock_commands(tmp, {"sudo": '''printf "%s\n" "$*" >> "$TEST_CALLS"
+if [[ "$TEST_NGINX_FAIL" == 1 && "$*" == "nginx -t" ]]; then exit 1; fi
+'''})
+        env["TEST_NGINX_FAIL"] = "1"
+        proc = run_example(gate[0], tmp, env)
+        check("nginx: config failure prevents reload", proc.returncode != 0
+              and log.read_text().splitlines() == ["nginx -t"], proc.stderr)
+        log.unlink()
+        env["TEST_NGINX_FAIL"] = "0"
+        proc = run_example(gate[0], tmp, env)
+        check("nginx: reload follows valid config", proc.returncode == 0
+              and log.read_text().splitlines() == ["nginx -t", "systemctl reload nginx"], proc.stderr)
+
+
+def test_renewal_example():
+    blocks = skill_blocks("renewal-tracker", "markdown")
+    check("renewal-tracker: one table example", len(blocks) == 1)
+    if len(blocks) != 1:
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        fixture = Path(directory) / "renewals.md"
+        fixture.write_text(blocks[0], encoding="utf-8")
+        rows = [line.strip("| ").split("|") for line in fixture.read_text().splitlines()
+                if line.startswith("|")]
+        check("renewal-tracker: complete dated rows", len(rows) >= 5
+              and all(len(row) == 7 for row in rows)
+              and rows[0][3].strip() == "到期日" and rows[0][5].strip() == "自动续费"
+              and all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", row[3].strip())
+                      for row in rows[2:]))
+
+
+def test_ssh_example():
+    text = (ROOT / "skills" / "ssh-hardening" / "SKILL.md").read_text(encoding="utf-8")
+    gate = [line.split("   #", 1)[0] for block in skill_blocks("ssh-hardening", "bash")
+            for line in block.splitlines() if line.startswith("sudo sshd -t && sudo systemctl reload ssh")]
+    check("ssh: guarded reload example present", bool(gate))
+    if not gate:
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        env, log = mock_commands(tmp, {"sudo": '''printf "%s\n" "$*" >> "$TEST_CALLS"
+if [[ "$TEST_SSHD_FAIL" == 1 && "$*" == "sshd -t" ]]; then exit 1; fi
+'''})
+        env["TEST_SSHD_FAIL"] = "1"
+        proc = run_example(gate[0], tmp, env)
+        check("ssh: invalid config prevents reload", proc.returncode != 0
+              and log.read_text().splitlines() == ["sshd -t"], proc.stderr)
+        log.unlink()
+        env["TEST_SSHD_FAIL"] = "0"
+        proc = run_example(gate[0], tmp, env)
+        check("ssh: valid config reloads", proc.returncode == 0
+              and log.read_text().splitlines() == ["sshd -t", "systemctl reload ssh"], proc.stderr)
+
+
+def test_missing_dependency_fails():
+    with tempfile.TemporaryDirectory() as directory:
+        proc = subprocess.run([sys.executable, str(ROOT / "tests" / "run_tests.py")],
+                              env=dict(os.environ, PATH=directory), capture_output=True, text=True)
+        check("missing dependencies fail, never skip", proc.returncode != 0
+              and "missing test dependencies" in proc.stdout
+              and "SKIP" not in proc.stdout and "all tests passed" not in proc.stdout)
+
+
 def test_validator():
     proc = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "validate.py")],
@@ -438,6 +614,20 @@ def test_validator():
           module.parse_frontmatter("---\nname: x\ndescription: y\n---\nbody")
           == {"name": "x", "description": "y"})
 
+    headings = "## Risk（风险）\n这是足够长的真实风险说明。\n\n## Approval（审批）\n这里说明何时必须获得用户明确批准。\n\n## Rollback（回滚）\n失败时按备份恢复，并重新检查服务状态。\n"
+    for label, text, expected in (
+        ("valid", headings, False),
+        ("empty risk", headings.replace("这是足够长的真实风险说明。", "  "), True),
+        ("short approval", headings.replace("这里说明何时必须获得用户明确批准。", "批准"), True),
+        ("missing rollback", headings.replace("## Rollback（回滚）", "## Other"), True),
+        ("title in prose", headings.replace("## Risk（风险）", "参考 ## Risk（风险）"), True),
+        ("duplicate risk", headings + "\n## Risk（风险）\n重复风险说明足够长。", True),
+    ):
+        problems = []
+        module.check_safety_sections(text, "fixture", problems)
+        check(f"validator: {label} section", bool(problems) == expected, str(problems))
+
+
 
 def main():
     if not check_dependencies():
@@ -446,7 +636,14 @@ def main():
     test_bash_backup_example()
     test_cert_expiry_example()
     test_compose_example()
+    test_disk_cleanup_example()
+    test_docker_health_example()
+    test_docker_deploy_example()
+    test_nginx_example()
+    test_renewal_example()
+    test_ssh_example()
     test_validator()
+    test_missing_dependency_fails()
     if FAILURES:
         print(f"\n{len(FAILURES)} test(s) failed: {', '.join(FAILURES)}")
         return 1

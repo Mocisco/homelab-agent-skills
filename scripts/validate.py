@@ -7,6 +7,7 @@ Checks (standard library only):
 - every skill contains the four required sections: required permissions,
   supported systems, dangerous operations, approval steps
   (所需权限 / 适用系统 / 危险操作 / 审批步骤 / Risk / Approval / Rollback);
+- Risk / Approval / Rollback sections contain at least 10 non-whitespace characters;
 - no real-looking IPv4 addresses (127.0.0.1 / 0.0.0.0 allowed), email
   addresses, or token-like secrets anywhere in the repo text files.
 
@@ -18,8 +19,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REQUIRED_SECTIONS = ["所需权限", "适用系统", "危险操作", "审批步骤",
-                     "## Risk", "## Approval", "## Rollback"]
+REQUIRED_SECTIONS = ("所需权限", "适用系统", "危险操作", "审批步骤")
+SAFETY_SECTIONS = ("Risk", "Approval", "Rollback")
+MIN_SAFETY_CONTENT = 10
 ALLOWED_IPS = {"127.0.0.1", "0.0.0.0"}
 TEXT_SUFFIXES = {".md", ".py", ".yml", ".yaml", ".txt", ".json", ".toml", ".sh"}
 
@@ -49,6 +51,21 @@ def parse_frontmatter(text):
     return fields
 
 
+def check_safety_sections(text, rel, problems):
+    headings = list(re.finditer(r"^#{1,2} [^\n]+$", text, re.M))
+    for section in SAFETY_SECTIONS:
+        matches = [index for index, heading in enumerate(headings)
+                   if re.fullmatch(rf"## {section}(?:（[^）]*）)?[ \t]*", heading.group())]
+        if len(matches) != 1:
+            problems.append(f"{rel}: expected one heading for '{section}'")
+            continue
+        index = matches[0]
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+        body = text[headings[index].end():end]
+        if len(re.sub(r"\s", "", body)) < MIN_SAFETY_CONTENT:
+            problems.append(f"{rel}: '{section}' content too short (min {MIN_SAFETY_CONTENT} characters)")
+
+
 def check_skills(problems):
     skills_dir = ROOT / "skills"
     skill_files = sorted(skills_dir.glob("*/SKILL.md"))
@@ -72,6 +89,7 @@ def check_skills(problems):
         for section in REQUIRED_SECTIONS:
             if section not in text:
                 problems.append(f"{rel}: missing required section '{section}'")
+        check_safety_sections(text, rel, problems)
     return len(skill_files)
 
 

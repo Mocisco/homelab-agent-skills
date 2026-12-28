@@ -54,7 +54,7 @@ def parse_frontmatter(text):
 def markdown_headings(text):
     headings = []
     fence = None
-    previous = None
+    paragraph = []
     offset = 0
     for line in text.splitlines(keepends=True):
         bare = line.rstrip("\r\n")
@@ -66,18 +66,23 @@ def markdown_headings(text):
             elif delimiter[0] == fence[0] and len(delimiter) >= len(fence) \
                     and not bare[marker.end():].strip():
                 fence = None
-            previous = None
+            paragraph = []
         elif fence is None:
             atx = re.match(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$", bare)
             setext = re.match(r"^ {0,3}(=+|-+)[ \t]*$", bare)
             if atx:
                 title = re.sub(r"[ \t]+#+[ \t]*$", "", atx.group(2) or "").strip()
                 headings.append((offset, offset + len(line), len(atx.group(1)), title))
-            elif setext and previous and previous[1].strip():
-                headings.append((previous[0], offset + len(line),
+            elif setext and paragraph:
+                headings.append((paragraph[0][0], offset + len(line),
                                  1 if setext.group(1)[0] == "=" else 2,
-                                 previous[1].strip()))
-            previous = None if atx or setext or not bare.strip() else (offset, bare)
+                                 " ".join(part for _, part in paragraph)))
+            if atx or setext or not bare.strip() or re.match(r"^\s*(?:[-*+] |\d+[.)] )", bare):
+                paragraph = []
+            elif not bare.startswith(("    ", "\t")):
+                paragraph.append((offset, bare.strip()))
+            else:
+                paragraph = []
         offset += len(line)
     return headings
 
@@ -91,8 +96,9 @@ def check_safety_sections(text, rel, problems):
             problems.append(f"{rel}: expected one heading for '{section}'")
             continue
         index = matches[0]
-        end = headings[index + 1][0] if index + 1 < len(headings) else len(text)
-        body = text[headings[index][1]:end]
+        next_heading = next((start for start, _, level, _ in headings[index + 1:]
+                             if level <= 2), len(text))
+        body = text[headings[index][1]:next_heading]
         if len(re.sub(r"\s", "", body)) < MIN_SAFETY_CONTENT:
             problems.append(f"{rel}: '{section}' content too short (min {MIN_SAFETY_CONTENT} characters)")
 

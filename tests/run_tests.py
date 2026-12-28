@@ -632,6 +632,12 @@ def test_validator():
         ("setext next heading cuts off short body", headings.replace(
              "这是足够长的真实风险说明。", "短\n\n下一节\n------\n后续内容不能计入风险小节的长度。"), True),
         ("setext risk heading", headings.replace("## Risk（风险）", "Risk（风险）\n------------"), False),
+        ("subheading content belongs to Risk", headings.replace(
+             "这是足够长的真实风险说明。", "\n### 数据丢失\n这是足够长的真实风险说明。"), False),
+        ("wrapped setext is not Risk", headings.replace("## Risk（风险）",
+             "Other\nRisk（风险）\n------------"), True),
+        ("bullet followed by divider stays in Risk", headings.replace(
+             "这是足够长的真实风险说明。", "- 这是足够长的真实风险说明。\n---"), False),
     ):
         problems = []
         module.check_safety_sections(text, "fixture", problems)

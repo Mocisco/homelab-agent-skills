@@ -7,6 +7,7 @@ Checks (standard library only):
 - every skill contains the four required sections: required permissions,
   supported systems, dangerous operations, approval steps
   (所需权限 / 适用系统 / 危险操作 / 审批步骤 / Risk / Approval / Rollback);
+- Risk / Approval / Rollback sections contain at least 10 non-whitespace characters;
 - no real-looking IPv4 addresses (127.0.0.1 / 0.0.0.0 allowed), email
   addresses, or token-like secrets anywhere in the repo text files.
 
@@ -18,8 +19,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REQUIRED_SECTIONS = ["所需权限", "适用系统", "危险操作", "审批步骤",
-                     "## Risk", "## Approval", "## Rollback"]
+REQUIRED_SECTIONS = ("所需权限", "适用系统", "危险操作", "审批步骤")
+SAFETY_SECTIONS = ("Risk", "Approval", "Rollback")
+MIN_SAFETY_CONTENT = 10
 ALLOWED_IPS = {"127.0.0.1", "0.0.0.0"}
 TEXT_SUFFIXES = {".md", ".py", ".yml", ".yaml", ".txt", ".json", ".toml", ".sh"}
 
@@ -49,6 +51,58 @@ def parse_frontmatter(text):
     return fields
 
 
+def markdown_headings(text):
+    headings = []
+    fence = None
+    paragraph = []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        bare = line.rstrip("\r\n")
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", bare)
+        if marker:
+            delimiter = marker.group(1)
+            if fence is None:
+                fence = delimiter
+            elif delimiter[0] == fence[0] and len(delimiter) >= len(fence) \
+                    and not bare[marker.end():].strip():
+                fence = None
+            paragraph = []
+        elif fence is None:
+            atx = re.match(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$", bare)
+            setext = re.match(r"^ {0,3}(=+|-+)[ \t]*$", bare)
+            if atx:
+                title = re.sub(r"[ \t]+#+[ \t]*$", "", atx.group(2) or "").strip()
+                headings.append((offset, offset + len(line), len(atx.group(1)), title))
+            elif setext and paragraph:
+                headings.append((paragraph[0][0], offset + len(line),
+                                 1 if setext.group(1)[0] == "=" else 2,
+                                 " ".join(part for _, part in paragraph)))
+            if atx or setext or not bare.strip() or re.match(r"^\s*(?:[-*+] |\d+[.)] )", bare):
+                paragraph = []
+            elif not bare.startswith(("    ", "\t")):
+                paragraph.append((offset, bare.strip()))
+            else:
+                paragraph = []
+        offset += len(line)
+    return headings
+
+
+def check_safety_sections(text, rel, problems):
+    headings = markdown_headings(text)
+    for section in SAFETY_SECTIONS:
+        matches = [index for index, (_, _, level, title) in enumerate(headings)
+                   if level == 2 and re.fullmatch(rf"{section}(?:（[^）]*）)?", title)]
+        if len(matches) != 1:
+            problems.append(f"{rel}: expected one heading for '{section}'")
+            continue
+        index = matches[0]
+        next_heading = next((start for start, _, level, _ in headings[index + 1:]
+                             if level <= 2), len(text))
+        body = text[headings[index][1]:next_heading]
+        if len(re.sub(r"\s", "", body)) < MIN_SAFETY_CONTENT:
+            problems.append(f"{rel}: '{section}' content too short (min {MIN_SAFETY_CONTENT} characters)")
+
+
 def check_skills(problems):
     skills_dir = ROOT / "skills"
     skill_files = sorted(skills_dir.glob("*/SKILL.md"))
@@ -72,6 +126,7 @@ def check_skills(problems):
         for section in REQUIRED_SECTIONS:
             if section not in text:
                 problems.append(f"{rel}: missing required section '{section}'")
+        check_safety_sections(text, rel, problems)
     return len(skill_files)
 
 

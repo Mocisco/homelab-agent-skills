@@ -6,7 +6,7 @@ Checks (standard library only):
   and the frontmatter name matches the directory name;
 - every skill contains the four required sections: required permissions,
   supported systems, dangerous operations, approval steps
-  (所需权限 / 适用系统 / 危险操作 / 审批步骤);
+  (所需权限 / 适用系统 / 危险操作 / 审批步骤 / Risk / Approval / Rollback);
 - no real-looking IPv4 addresses (127.0.0.1 / 0.0.0.0 allowed), email
   addresses, or token-like secrets anywhere in the repo text files.
 
@@ -18,7 +18,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REQUIRED_SECTIONS = ["所需权限", "适用系统", "危险操作", "审批步骤"]
+REQUIRED_SECTIONS = ["所需权限", "适用系统", "危险操作", "审批步骤",
+                     "## Risk", "## Approval", "## Rollback"]
 ALLOWED_IPS = {"127.0.0.1", "0.0.0.0"}
 TEXT_SUFFIXES = {".md", ".py", ".yml", ".yaml", ".txt", ".json", ".toml", ".sh"}
 

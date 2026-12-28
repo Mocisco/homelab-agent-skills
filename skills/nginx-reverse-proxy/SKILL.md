@@ -94,3 +94,15 @@ server {
 - http2 写法随 nginx 版本不同，`nginx -t` 报 unknown directive 时换旧写法
 - 上传/下载大文件超时：`proxy_read_timeout` 和 `client_max_body_size` 要一起调
 - 在反代里加了 Basic Auth，但应用自己的 API/移动端不带凭据，功能全挂——加鉴权前想清楚谁在访问
+
+## Risk（风险）
+
+错误配置 reload 可能让全部站点不可用；后端绑 0.0.0.0 或管理后台无鉴权上公网会绕过反代保护。
+
+## Approval（审批）
+
+新增站点说明域名/后端端口/鉴权方式后实施；改已有站点先说明影响域名与中断，改前备份配置。
+
+## Rollback（回滚）
+
+删新站点软链后 `nginx -t` + reload 即恢复原状；改已有站点用 .bak 覆盖回去再 reload。

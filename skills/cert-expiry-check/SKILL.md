@@ -106,3 +106,15 @@ sudo cat /etc/letsencrypt/live/app.example.com/fullchain.pem | check_cert app.ex
 - 不足一天显示 0 整天，是否过期看到期时刻；先核对系统时钟。
 - `-checkhost` 看输出的 `does match` / `does NOT match`，不能只看退出码。域名匹配不代表证书链受信任。
 - 本机文件已更新，线上仍可能由旧 nginx 进程、负载均衡或 CDN 提供另一份证书，分来源报告。
+
+## Risk（风险）
+
+续期钩子可能顺带改配置或重载 nginx，换错证书链/私钥配对会让多个站点同时报证书错误；只读检查本身不改任何文件。
+
+## Approval（审批）
+
+续期（含 --dry-run 试跑）、改证书路径、reload nginx 逐项经用户明确批准后才执行，自动触发的部署钩子同样算在批准范围内。
+
+## Rollback（回滚）
+
+恢复备份的配置、原证书链与软链指向，`nginx -t` 通过后 reload，再用相同域名端口复查线上证书；旧证书已过期则停下报告，不硬切。

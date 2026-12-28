@@ -4,6 +4,8 @@
 
 变更：
 
+- **全部 8 个技能**：SKILL.md 补齐 Risk / Approval / Rollback 三节（贴合各技能真实危险操作）；validate.py 新增对这三节的强制检查，CI 缺节即失败。
+
 - **升级提醒**：使用新版 service-backup 示例前，请为定时任务设置 `EXPECTED_TABLE` 为实际业务表名。缺少配置、源库缺失或为空、快照缺少指定表时停止执行，保留旧备份。
 
 - **docker-service-deploy**：新增单台 VPS 的 Compose 部署流程和示例，包含部署前检查、审批、启动、上线验证、更新及回滚。

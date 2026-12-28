@@ -51,17 +51,48 @@ def parse_frontmatter(text):
     return fields
 
 
+def markdown_headings(text):
+    headings = []
+    fence = None
+    previous = None
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        bare = line.rstrip("\r\n")
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", bare)
+        if marker:
+            delimiter = marker.group(1)
+            if fence is None:
+                fence = delimiter
+            elif delimiter[0] == fence[0] and len(delimiter) >= len(fence) \
+                    and not bare[marker.end():].strip():
+                fence = None
+            previous = None
+        elif fence is None:
+            atx = re.match(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$", bare)
+            setext = re.match(r"^ {0,3}(=+|-+)[ \t]*$", bare)
+            if atx:
+                title = re.sub(r"[ \t]+#+[ \t]*$", "", atx.group(2) or "").strip()
+                headings.append((offset, offset + len(line), len(atx.group(1)), title))
+            elif setext and previous and previous[1].strip():
+                headings.append((previous[0], offset + len(line),
+                                 1 if setext.group(1)[0] == "=" else 2,
+                                 previous[1].strip()))
+            previous = None if atx or setext or not bare.strip() else (offset, bare)
+        offset += len(line)
+    return headings
+
+
 def check_safety_sections(text, rel, problems):
-    headings = list(re.finditer(r"^#{1,2} [^\n]+$", text, re.M))
+    headings = markdown_headings(text)
     for section in SAFETY_SECTIONS:
-        matches = [index for index, heading in enumerate(headings)
-                   if re.fullmatch(rf"## {section}(?:（[^）]*）)?[ \t]*", heading.group())]
+        matches = [index for index, (_, _, level, title) in enumerate(headings)
+                   if level == 2 and re.fullmatch(rf"{section}(?:（[^）]*）)?", title)]
         if len(matches) != 1:
             problems.append(f"{rel}: expected one heading for '{section}'")
             continue
         index = matches[0]
-        end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
-        body = text[headings[index].end():end]
+        end = headings[index + 1][0] if index + 1 < len(headings) else len(text)
+        body = text[headings[index][1]:end]
         if len(re.sub(r"\s", "", body)) < MIN_SAFETY_CONTENT:
             problems.append(f"{rel}: '{section}' content too short (min {MIN_SAFETY_CONTENT} characters)")
 

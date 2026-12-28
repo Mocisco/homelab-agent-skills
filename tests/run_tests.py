@@ -622,6 +622,16 @@ def test_validator():
         ("missing rollback", headings.replace("## Rollback（回滚）", "## Other"), True),
         ("title in prose", headings.replace("## Risk（风险）", "参考 ## Risk（风险）"), True),
         ("duplicate risk", headings + "\n## Risk（风险）\n重复风险说明足够长。", True),
+        ("fenced heading", headings.replace("这是足够长的真实风险说明。",
+             "这是足够长的真实风险说明。\n```bash\n## Risk\n```"), False),
+        ("fenced comment cannot end body", headings.replace("这是足够长的真实风险说明。",
+             "```bash\n## Other\n```\n这是足够长的真实风险说明。"), False),
+        ("closed ATX", headings.replace("## Risk（风险）", "  ## Risk（风险） ##"), False),
+        ("indented next heading cuts off short body", headings.replace(
+             "这是足够长的真实风险说明。", "短\n   ## Other\n后续内容不能计入风险小节的长度。"), True),
+        ("setext next heading cuts off short body", headings.replace(
+             "这是足够长的真实风险说明。", "短\n\n下一节\n------\n后续内容不能计入风险小节的长度。"), True),
+        ("setext risk heading", headings.replace("## Risk（风险）", "Risk（风险）\n------------"), False),
     ):
         problems = []
         module.check_safety_sections(text, "fixture", problems)
